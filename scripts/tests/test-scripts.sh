@@ -1525,6 +1525,9 @@ main() {
     if [[ -f "$TEST_DIR/test-prune-hub-data.sh" ]]; then
         run_test "prune-hub-data.sh and run-dir S3 helper tests" "'$TEST_DIR/test-prune-hub-data.sh'"
     fi
+    if [[ -f "$TEST_DIR/test-id-seed-restore.sh" ]]; then
+        run_test "id-seeded hub seed restore tests" "'$TEST_DIR/test-id-seed-restore.sh'"
+    fi
     if [[ -f "$TEST_DIR/test-nara-gate.sh" ]]; then
         run_test "NARA resume and zero-delete gate tests" "'$TEST_DIR/test-nara-gate.sh'"
     fi

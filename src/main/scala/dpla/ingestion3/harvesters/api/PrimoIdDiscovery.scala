@@ -1,9 +1,10 @@
 package dpla.ingestion3.harvesters.api
 
 import dpla.ingestion3.confs.{Discovery, i3Conf}
+import org.apache.logging.log4j.Logger
 import dpla.ingestion3.utils.HttpUtils
 import org.apache.logging.log4j.LogManager
-import org.json4s.JsonAST.{JArray, JString, JValue}
+import org.json4s.JsonAST.{JArray, JDouble, JInt, JLong, JString, JValue}
 import org.json4s.jackson.JsonMethods.parse
 
 import java.net.http.HttpRequest
@@ -50,11 +51,28 @@ import scala.util.{Failure, Success, Try}
   *
   * STAYING UNDER THE PAGING CEILING
   * --------------------------------
-  * A window can hold more records than the tenant will let us page to. Rather
-  * than give up, the window is partitioned by a leading-character prefix --
-  * verified to compose with the `newrecords` facet -- and each slice paged
-  * separately, recursing while a slice is still too large. Only a slice that
-  * cannot be split any further and still exceeds the ceiling is fatal.
+  * A window can hold more records than the tenant will let one query page to.
+  * Nothing about how to get round that is assumed from the hub's name or
+  * config; each run works it out against the tenant as it finds it:
+  *
+  *   - THE CEILING is measured, not trusted. Ex Libris has changed it twice in
+  *     a year. A configured cap is tried and, if the tenant refuses it, set
+  *     aside for one found by probing.
+  *   - THE WINDOW asked for is the narrowest one that still reaches back to the
+  *     last complete run, so a weekly schedule normally reads a week and not a
+  *     quarter.
+  *   - AN OVERSIZED RESULT IS SLICED by whichever method demonstrably covers
+  *     it. The candidates are the facets the tenant itself returned for that
+  *     result, and a leading-character title prefix. None works everywhere --
+  *     `begins_with` is a character prefix on one tenant and a whole-word match
+  *     on another; a facet may be multi-valued, truncated, or absent from some
+  *     records -- so a method is used only if its slices add up to what they
+  *     are slicing, and when that sum cannot prove coverage the ids read back
+  *     are counted against the total as well. Each slice that is still too
+  *     large is sliced again, by whatever works for it.
+  *
+  * A result no method covers is still read as far as it can be, and the run is
+  * reported INCOMPLETE with what was missed. Nothing is truncated silently.
   */
 class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
 
@@ -64,54 +82,22 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
 
   private val d: Discovery = conf.harvest.discovery
 
-  private val endpoint: String = d.endpoint.getOrElse(DefaultEndpoint)
-
-  private val apiKey: String = d.apiKey
-    .orElse(conf.harvest.apiKey)
-    .getOrElse(
-      throw new RuntimeException(
-        s"$shortName: no API key. Set harvest.discovery.apiKey or harvest.apiKey."
-      )
-    )
-
-  private val viewParams: Seq[(String, String)] =
-    parseViewParams(d.viewParams.getOrElse(""))
-
-  private val baseQuery: String = d.query
-    .orElse(conf.harvest.query)
-    .getOrElse(
-      throw new RuntimeException(
-        s"$shortName: no base query. Set harvest.discovery.query or harvest.query."
-      )
-    )
+  private val tenant: PrimoTenant = PrimoTenant.from(shortName, conf)
 
   private val facetName: String = d.newRecordsFacet.getOrElse(DefaultFacet)
 
   private val windows: Seq[String] =
     splitList(d.windows.getOrElse(DefaultWindows))
 
-  // Required, not defaulted. These are the one thing here that is a property of
-  // the *tenant* rather than of Primo: Getty allows offset+limit <= 2999,
-  // Mississippi's guest-tier key allows 500. A hub that inherited a default would
-  // page straight past its own ceiling, so make the config say it.
-  private def requiredInt(value: Option[String], key: String): Int = value
-    .map(v =>
-      Try(v.trim.toInt).getOrElse(
-        throw new RuntimeException(s"$shortName: harvest.discovery.$key is not a number ('$v')")
-      )
-    )
-    .getOrElse(
-      throw new RuntimeException(
-        s"$shortName: harvest.discovery.$key is required when discovery is enabled. " +
-          s"It is the tenant's paging cap and cannot be guessed -- measure it before setting it."
-      )
-    )
+  private def optionalInt(value: Option[String], key: String): Option[Int] =
+    value.map(_.trim).filter(_.nonEmpty).map(v => number(shortName, Some(v), s"discovery.$key", 0)(_.toInt))
 
-  private val maxOffset: Int = requiredInt(d.maxOffset, "maxOffset")
-  private val pageLimit: Int = requiredInt(d.pageLimit, "pageLimit")
-
-  /** Deepest record any single query can reach on this tenant. */
-  private val ceiling: Int = maxOffset + pageLimit
+  // A hint, not an instruction: see `measureCap`.
+  private val configuredCap: Option[Cap] =
+    for {
+      maxOffset <- optionalInt(d.maxOffset, "maxOffset")
+      pageLimit <- optionalInt(d.pageLimit, "pageLimit")
+    } yield Cap(maxOffset, pageLimit)
 
   private val partitionField: String =
     d.partitionField.getOrElse(DefaultPartitionField)
@@ -119,58 +105,86 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
   private val alphabet: Seq[String] =
     splitChars(d.partitionAlphabet.getOrElse(DefaultAlphabet))
 
-  private val partitionBaseFacets: Seq[String] =
-    splitList(d.partitionBaseFacets.getOrElse(""))
-
   private val restMillis: Long =
-    (d.restSeconds.map(_.toDouble).getOrElse(DefaultRestSeconds) * 1000).toLong
+    (number(shortName, d.restSeconds, "discovery.restSeconds", DefaultRestSeconds)(_.toDouble) * 1000).toLong
 
-  private val maxDepth: Int = d.maxPartitionDepth.map(_.toInt).getOrElse(DefaultMaxDepth)
+  private val maxDepth: Int =
+    number(shortName, d.maxPartitionDepth, "discovery.maxPartitionDepth", DefaultMaxDepth)(_.toInt)
+
+  /** Slicing methods that failed to cover a slice earlier in this run. They
+    * are tried last from then on: a method that does not partition on this
+    * tenant will not start to, and re-proving that costs a request per slice.
+    */
+  private val unreliable = mutable.Set.empty[String]
 
   private val discoveryDir: Path =
     Paths.get(dataRoot, shortName, DiscoveryDirName)
+
+  /** Set once per run by [[measureCap]]. */
+  private var cap: Cap = Cap(0, 1)
+
+  /** Search requests made this run, against [[MaxRequests]]. */
+  private var requests = 0
+
+  private def get(url: URL): String = {
+    requests += 1
+    readBody(url)
+  }
 
   /** Runs discovery and returns a summary. Throws only when the run cannot be
     * trusted at all; a partial result is written before any completeness failure
     * is raised, so nothing found is thrown away.
     */
-  def run(now: LocalDateTime = LocalDateTime.now()): DiscoveryResult = {
-    val window = widestWindow(windows).getOrElse(
-      throw new RuntimeException(s"$shortName: no discovery windows configured")
-    )
-
+  def run(
+      now: LocalDateTime = LocalDateTime.now(),
+      coveredSince: Option[LocalDate] = None
+  ): DiscoveryResult = {
     // Tripwire only -- see the class comment on why this cannot verify anything.
-    val corpus = countOnly(baseQuery, None)
+    val corpus = corpusTotal()
     corpus.foreach(t => logger.info(s"$shortName: view reports $t record(s) in total"))
+
+    cap = measureCap()
+    logger.info(
+      s"$shortName: paging to offset ${cap.maxOffset} at ${cap.pageLimit} per page " +
+        s"(one query reaches ${cap.ceiling} record(s))"
+    )
 
     val history = idFileNames()
     val known = loadKnownIds(history)
+    val lastComplete = lastCompleteRun().map(_.toLocalDate)
+
+    // Only a run recorded as complete may narrow the window. An id file proves
+    // that a run found something, not that it read everything.
+    val window = chooseWindow(windows, lastComplete, now.toLocalDate).getOrElse(
+      throw new RuntimeException(s"$shortName: no discovery windows configured")
+    )
     logger.info(
-      s"$shortName: ${known.size} id(s) already discovered; asking $facetName for '$window'"
+      s"$shortName: ${known.size} id(s) already discovered; asking $facetName for '$window'" +
+        lastComplete.map(day => s" (last complete run $day)").getOrElse("")
     )
 
-    gapWarning(newestIdFile(history).flatMap(idFileDate), now.toLocalDate, windowDays(window))
-      .foreach { warning =>
-        logger.warn("!" * 78)
-        logger.warn(s"${shortName.toUpperCase} DISCOVERY GAP: $warning")
-        logger.warn("!" * 78)
-      }
+    // The last time the window was fully read. An id file only exists for a
+    // run that found something, so a quiet hub would otherwise look as if
+    // discovery had not run since its last busy week; the marker records every
+    // complete run. `coveredSince` lets a caller that knows of other coverage
+    // -- a harvest that made its own discovery pass -- say so.
+    val lastCovered = latest(
+      Seq(newestIdFile(history).flatMap(idFileDate), lastComplete, coveredSince).flatten
+    )
+    gapWarning(lastCovered, now.toLocalDate, widestWindow(windows).flatMap(windowDays))
+      .foreach(warning => shout(logger, s"${shortName.toUpperCase} DISCOVERY GAP: $warning"))
 
-    val root = probeFor(window, "").getOrElse(
+    val rootSlice = Slice()
+    val root = probe(window, rootSlice).getOrElse(
       throw new RuntimeException(
         s"$shortName: could not read a record count for window '$window'. " +
           s"Refusing to treat an unreadable window as empty."
       )
     )
-    logger.info(s"$shortName: '$window' holds ${root.total} record(s), ceiling is $ceiling")
-    if (root.total > ceiling)
-      logger.info(
-        s"$shortName: ${root.total} exceeds the $ceiling ceiling; partitioning on $partitionField"
-      )
+    logger.info(s"$shortName: '$window' holds ${root.total} record(s), ceiling is ${cap.ceiling}")
 
-    val found = mutable.LinkedHashSet.empty[String]
     val shortfalls = mutable.ArrayBuffer.empty[String]
-    collect(window, prefix = "", probed = root, depth = 0, found, shortfalls)
+    val found = collect(window, rootSlice, root, depth = 0, shortfalls)
 
     val fresh = found.diff(known)
     writeIds(fresh.toSeq, now)
@@ -186,72 +200,186 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
     )
 
     logger.info(result.summary)
+    // Only a complete run counts as coverage. An incomplete one read part of
+    // the window, and recording it would hide the rest from the gap warning
+    // and let the next run narrow its window past what was missed.
+    if (result.complete) writeLastCompleteRun(now)
     result
   }
 
-  /** Recursively slices `window` until every slice fits under the ceiling.
+  /** When discovery last read this hub's whole window, if it ever has. */
+  def lastCompleteRun(): Option[LocalDateTime] =
+    Try(
+      new String(Files.readAllBytes(discoveryDir.resolve(LastRunFileName)), StandardCharsets.UTF_8).trim
+    ).toOption.flatMap(parseLastRun)
+
+  private def writeLastCompleteRun(now: LocalDateTime): Unit =
+    Try {
+      Files.createDirectories(discoveryDir)
+      Files.write(
+        discoveryDir.resolve(LastRunFileName),
+        now.format(FileTimestamp).getBytes(StandardCharsets.UTF_8)
+      )
+    } match {
+      case Success(_) => ()
+      case Failure(e) =>
+        // Not fatal: the ids are already written. The cost is a gap warning
+        // that measures from an older run than it should.
+        logger.warn(s"$shortName: could not record this discovery run (${messageOf(e)})")
+    }
+
+  /** Works out how deep this tenant will let one query page, today.
     *
-    * A slice still too large at [[maxDepth]] is recorded as a shortfall rather
-    * than silently truncated. Note that a branch making no progress -- one child
-    * carrying the parent's whole count -- is not detected early: it keeps
-    * splitting until the depth limit. That is deliberate, because titles that
-    * differ only in a trailing number genuinely do not separate until a deep
-    * prefix, and bailing at the first flat level would trade coverage for
-    * requests.
+    * A configured cap is tried with a single request at its own deepest page.
+    * If the tenant serves it, it stands. If not -- or if none is configured --
+    * the deepest offset served is found by bisection, with no tenant's numbers
+    * built in, and the cap derived from it. The derived cap assumes the
+    * stricter of the two rules seen in the wild (`offset + limit` under a
+    * ceiling, as opposed to each under its own), so it is valid on either.
+    */
+  private def measureCap(): Cap = {
+    def served(offset: Int, limit: Int): Boolean = {
+      val ok = Try(readBody(tenant.searchUrl(tenant.baseQuery, Seq.empty, offset, limit))).isSuccess
+      Thread.sleep(restMillis)
+      ok
+    }
+    configuredCap.filter(c => served(c.maxOffset, c.pageLimit)).getOrElse {
+      configuredCap.foreach { c =>
+        shout(
+          logger,
+          s"${shortName.toUpperCase} PAGING CAP CHANGED: the configured cap (offset ${c.maxOffset}, " +
+            s"limit ${c.pageLimit}) was refused. Measuring what the tenant allows now; " +
+            s"update harvest.discovery.maxOffset / pageLimit."
+        )
+      }
+      val depth = servedDepth(offset => served(offset, 1)).getOrElse(
+        throw new RuntimeException(
+          s"$shortName: not even the first record was served. The endpoint is refusing " +
+            s"this query outright; nothing can be discovered."
+        )
+      )
+      derivedCap(depth)
+    }
+  }
+
+  /** Reads everything under `slice`, slicing it further if it is too large.
+    *
+    * Returns the distinct ids found. Anything that stops the slice being read
+    * in full is added to `shortfalls` -- never thrown away quietly.
     */
   private def collect(
       window: String,
-      prefix: String,
+      slice: Slice,
       probed: Probe,
       depth: Int,
-      found: mutable.LinkedHashSet[String],
       shortfalls: mutable.ArrayBuffer[String]
-  ): Unit = {
-    val what = if (prefix.isEmpty) s"window '$window'" else s"prefix '$prefix'"
+  ): mutable.LinkedHashSet[String] = {
+    val ids = mutable.LinkedHashSet.empty[String]
+    val what = if (slice.isRoot) s"window '$window'" else s"slice ${slice.label}"
 
-    if (probed.total <= ceiling) {
-      val slice = pageAll(window, prefix, probed)
-      found ++= slice.ids
-      if (slice.rows < probed.total)
-        shortfalls += s"$what read ${slice.rows} of ${probed.total} row(s)"
-      return
+    if (probed.total <= cap.ceiling) {
+      val paged = pageAll(window, slice, probed)
+      ids ++= paged.ids
+      if (paged.rows < probed.total)
+        shortfalls += s"$what read ${paged.rows} of ${probed.total} row(s)"
+      return ids
     }
 
-    if (depth >= maxDepth) {
-      shortfalls += s"$what holds ${probed.total}, above the $ceiling ceiling, " +
-        s"and cannot be split further (depth $maxDepth)"
-      return
+    if (depth >= maxDepth || requests >= MaxRequests) {
+      // Read what one query can reach rather than nothing at all.
+      ids ++= pageAll(window, slice, probed).ids
+      val why =
+        if (depth >= maxDepth) s"depth $maxDepth reached"
+        else s"the run's budget of $MaxRequests requests is spent"
+      shortfalls += s"$what holds ${probed.total}, above the ${cap.ceiling} ceiling, and was " +
+        s"not sliced further ($why); read ${ids.size} of it"
+      return ids
     }
 
-    var childSum = 0
-    val chars = alphabet.iterator
-    // Stop as soon as the children account for the parent. Every remaining
-    // character can then only return 0, and each costs a request and a pause --
-    // at 36 characters per level that is the bulk of a partitioned run.
-    while (chars.hasNext && childSum < probed.total) {
-      val child = prefix + chars.next()
-      probeFor(window, child) match {
-        case Some(p) if p.total == 0 => ()
-        case Some(p) =>
-          childSum += p.total
-          collect(window, child, p, depth + 1, found, shortfalls)
-        case None =>
-          shortfalls += s"could not read a count for prefix '$child'"
+    // Try each way of slicing until one is shown to cover the slice.
+    var best: Option[Attempt] = None
+    var covered = false
+    val methods = slicingMethods(slice, probed, cap.ceiling, facetName, alphabet)
+      .sortBy(m => unreliable.contains(m.kind)) // stable: known failures go last
+      .iterator
+    while (!covered && methods.hasNext) {
+      val method = methods.next()
+      val children = probeChildren(window, slice, method, probed.total)
+      val attempt = Attempt(method, children)
+      if (best.forall(_.sum < attempt.sum)) best = Some(attempt)
+
+      if (attempt.sum >= probed.total) {
+        logger.info(
+          s"$shortName: $what holds ${probed.total}; slicing by ${method.describe} " +
+            s"(${children.size} slice(s), ${attempt.sum} row(s))"
+        )
+        children.foreach { case (child, p) => ids ++= collect(window, child, p, depth + 1, shortfalls) }
+        // Slices that add up exactly are taken as a partition. A larger sum
+        // means they overlap, and overlap can hide a gap -- records the method
+        // does not reach at all -- so count what actually came back.
+        covered = attempt.sum == probed.total || ids.size >= probed.total
+        if (!covered) unreliable += method.kind
+        if (!covered)
+          logger.info(
+            s"$shortName: ${method.describe} returned ${ids.size} of ${probed.total} for $what; " +
+              s"trying another method"
+          )
+      } else {
+        unreliable += method.kind
+        logger.info(
+          s"$shortName: ${method.describe} does not cover $what " +
+            s"(${attempt.sum} of ${probed.total}); trying another method"
+        )
       }
     }
 
-    // Records whose value under `partitionField` does not start with any
-    // character in the alphabet are unreachable by this decomposition. They stay
-    // in the window for its full span, so a later run can still find them if the
-    // alphabet is widened -- but say so rather than report a clean run.
-    val residual = probed.total - childSum
-    if (residual > 0)
-      shortfalls += s"$what: $residual record(s) matched no configured first " +
-        s"character (children summed to $childSum of ${probed.total})"
+    if (!covered) {
+      // Nothing proved coverage. Keep whatever was read; if nothing was, read
+      // the best partial split so the run still banks what it can reach.
+      if (ids.isEmpty) best match {
+        case Some(attempt) =>
+          attempt.children.foreach { case (child, p) =>
+            ids ++= collect(window, child, p, depth + 1, shortfalls)
+          }
+        case None => ids ++= pageAll(window, slice, probed).ids
+      }
+      val tried = best.map(a => s"best was ${a.method.describe}").getOrElse("no method applied")
+      shortfalls += s"$what holds ${probed.total} and no way of slicing it was shown to cover it " +
+        s"($tried); read ${ids.size}"
+    }
+    ids
   }
 
-  /** Pages one slice to exhaustion, continuing from the page the probe already
-    * fetched.
+  /** Probes the slices a method would cut `slice` into. Empty slices are
+    * dropped.
+    *
+    * A title-prefix split stops as soon as its slices account for the parent:
+    * every remaining character can then only return nothing, and each costs a
+    * request and a pause. Facet slices are few and are all read, because their
+    * sum is what the caller judges them by.
+    */
+  private def probeChildren(
+      window: String,
+      slice: Slice,
+      method: SlicingMethod,
+      parentTotal: Int
+  ): Seq[(Slice, Probe)] = {
+    val out = mutable.ArrayBuffer.empty[(Slice, Probe)]
+    var sum = 0
+    val stopEarly = method == ByTitlePrefix
+    val children = method.children(slice, alphabet).iterator
+    while (children.hasNext && !(stopEarly && sum >= parentTotal)) {
+      val child = children.next()
+      probe(window, child).filter(_.total > 0).foreach { p =>
+        sum += p.total
+        out += ((child, p))
+      }
+    }
+    out.toSeq
+  }
+
+  /** Pages one slice as far as the tenant allows, continuing from the page the
+    * probe already fetched.
     *
     * Returns distinct ids and the number of result rows seen. The two differ:
     * Primo groups related holdings, so one record can occupy several rows and
@@ -259,32 +387,34 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
     * measured in rows -- a slice where every row was read is complete even
     * though it yielded fewer ids than `info.total`.
     */
-  private def pageAll(window: String, prefix: String, probed: Probe): PagedSlice = {
+  private def pageAll(window: String, slice: Slice, probed: Probe): PagedSlice = {
     val ids = mutable.LinkedHashSet.empty[String]
-    var rows = 0
+    ids ++= probed.ids
+    var rows = probed.rows
 
-    // A full page means there may be more behind it; a short one ends the slice.
-    def take(docs: Seq[JValue]): Boolean = {
-      rows += docs.size
-      idsFrom(docs).foreach(ids.add)
-      docs.size == pageLimit
-    }
+    // More to read while the last page was full and the tenant's own count has
+    // not been reached -- the second test saves a request that could only come
+    // back empty when a slice is an exact number of pages.
+    def more(lastPage: Int): Boolean = lastPage == cap.pageLimit && rows < probed.total
 
-    var more = take(probed.docs)
-
+    var lastPage = probed.rows
     // The offsets are fixed by the tenant's ceiling, so walk a precomputed
     // sequence rather than stepping a cursor. A clamped step can equal its own
     // predecessor, and a cursor that stops advancing while the page stays full
     // re-issues one request at the partner forever.
-    val remaining = pageOffsets(pageLimit, maxOffset).drop(1).iterator
-    while (more && remaining.hasNext) {
+    val remaining = pageOffsets(cap.pageLimit, cap.maxOffset).drop(1).iterator
+    while (more(lastPage) && remaining.hasNext) {
       val offset = remaining.next()
-      val url = searchUrl(qFor(prefix), Some(facetsFor(window, prefix)), offset, pageLimit)
-      Try(parse(readBody(url))) match {
-        case Success(json) => more = take(docsOf(json))
+      val url = tenant.searchUrl(qFor(slice), facetsFor(window, slice), offset, cap.pageLimit)
+      Try(parse(get(url))) match {
+        case Success(json) =>
+          val docs = docsOf(json)
+          lastPage = docs.size
+          rows += docs.size
+          ids ++= idsFrom(docs)
         case Failure(e) =>
           throw new RuntimeException(
-            s"$shortName: paging failed at offset $offset for q='${qFor(prefix)}' " +
+            s"$shortName: paging failed at offset $offset for ${slice.label} " +
               s"(${messageOf(e)}). Stopping rather than writing a partial slice " +
               s"that would look complete.",
             e
@@ -292,9 +422,6 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
       }
       Thread.sleep(restMillis)
     }
-
-    if (rows < probed.total)
-      logger.warn(s"$shortName: q='${qFor(prefix)}' read $rows of ${probed.total} row(s)")
     PagedSlice(ids.toSeq, rows)
   }
 
@@ -302,87 +429,49 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
     *
     * Asking for the count with `limit=1` and then re-issuing the same query for
     * page one doubles the request count of every slice, and a slice smaller than
-    * one page is the common case when partitioning.
+    * one page is the common case when partitioning. The response's facet
+    * counts come with it, and are what the next split is chosen from.
     */
-  private def probeFor(window: String, prefix: String): Option[Probe] =
-    probe(qFor(prefix), Some(facetsFor(window, prefix)))
-
-  private def probe(q: String, facets: Option[String]): Option[Probe] = {
-    val outcome = Try(parse(readBody(searchUrl(q, facets, 0, pageLimit)))) match {
-      case Success(json) => totalOf(json).map(total => Probe(total, docsOf(json)))
+  private def probe(window: String, slice: Slice): Option[Probe] = {
+    val url = tenant.searchUrl(qFor(slice), facetsFor(window, slice), 0, cap.pageLimit)
+    val outcome = Try(parse(get(url))) match {
+      case Success(json) =>
+        // Keep the ids and the row count, not the documents: a deep split
+        // holds one probe per slice, and a page of PNX is large.
+        val docs = docsOf(json)
+        totalOf(json).map(total => Probe(total, idsFrom(docs), docs.size, facetCountsOf(json)))
       case Failure(e) =>
-        logger.warn(s"$shortName: probe failed for q='$q' (${messageOf(e)})")
+        logger.warn(s"$shortName: probe failed for ${slice.label} (${messageOf(e)})")
         None
     }
     Thread.sleep(restMillis)
     outcome
   }
 
-  /** A count with no documents -- for the corpus tripwire, which wants the
-    * number and nothing else.
-    */
-  private def countOnly(q: String, facets: Option[String]): Option[Int] = {
-    val outcome = Try(parse(readBody(searchUrl(q, facets, 0, 1)))) match {
+  /** The view's record count, for the corpus tripwire. */
+  private def corpusTotal(): Option[Int] = {
+    val outcome = Try(parse(readBody(tenant.searchUrl(tenant.baseQuery, Seq.empty, 0, 1)))) match {
       case Success(json) => totalOf(json)
       case Failure(e) =>
-        logger.warn(s"$shortName: count failed for q='$q' (${messageOf(e)})")
+        logger.warn(s"$shortName: could not count the view (${messageOf(e)})")
         None
     }
     Thread.sleep(restMillis)
     outcome
   }
 
-  /** The `q` clause: the hub's base query, or a prefix clause when partitioning. */
-  private def qFor(prefix: String): String =
-    if (prefix.isEmpty) baseQuery else s"$partitionField,begins_with,$prefix"
+  /** The `q` clause: the hub's base query, or a prefix clause when the slice
+    * is cut by title.
+    */
+  private def qFor(slice: Slice): String =
+    if (slice.prefix.isEmpty) tenant.baseQuery else s"$partitionField,begins_with,${slice.prefix}"
 
   /** Facet filters. A non-empty prefix has displaced the base query out of `q`,
     * so any facet form of it must be restated here.
     */
-  private def facetsFor(window: String, prefix: String): String = {
-    val clauses =
-      (if (prefix.isEmpty) Seq.empty else partitionBaseFacets) :+
-        s"$facetName,include,$window"
-    clauses.mkString(FacetJoin)
-  }
-
-  private def searchUrl(
-      q: String,
-      facets: Option[String],
-      offset: Int,
-      limit: Int
-  ): URL = {
-    val params = viewParams ++ Seq("q" -> q) ++
-      facets.map("multiFacets" -> _).toSeq ++
-      Seq(
-        "offset" -> offset.toString,
-        "limit" -> limit.toString,
-        "apikey" -> apiKey
-      )
-    new URL(
-      s"$endpoint?" + params
-        .map { case (k, v) => s"${encode(k)}=${encode(v)}" }
-        .mkString("&")
-    )
-  }
-
-  /** One GET, no hidden retries.
-    *
-    * [[dpla.ingestion3.utils.HttpUtils.execute]] is the project's non-retrying
-    * send -- the retries live in `makeGetRequest`, which is the wrong contract
-    * here: a retry would multiply a refused request against the partner's
-    * endpoint and blur a hard refusal into a slow failure. The request is built
-    * locally only for the longer read timeout.
-    */
-  private def readBody(url: URL): String =
-    HttpUtils.execute(
-      HttpRequest
-        .newBuilder()
-        .uri(URI.create(url.toString))
-        .timeout(Duration.ofSeconds(60))
-        .GET()
-        .build()
-    )
+  private def facetsFor(window: String, slice: Slice): Seq[String] =
+    (if (slice.prefix.isEmpty) Seq.empty else tenant.baseFacets) ++
+      slice.facets :+ s"$facetName,include,$window"
 
   /** Filenames of every id file this hub has written, newest-last by name.
     *
@@ -427,8 +516,136 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
     }
 }
 
-/** A slice's row count and the first page of it, fetched together. */
-private[api] case class Probe(total: Int, docs: Seq[JValue])
+/** What identifies one hub's records on a Primo tenant, and how to ask for
+  * them. Shared by discovery and the refresh harvester so that the two cannot
+  * come to query different things.
+  *
+  * @param endpoint   Search API endpoint (`harvest.discovery.endpoint`)
+  * @param viewParams the view (`harvest.discovery.viewParams`)
+  * @param apiKey     `harvest.discovery.apiKey`, else `harvest.apiKey`
+  * @param baseQuery  the hub's whole published set
+  *                   (`harvest.discovery.query`, else `harvest.query`)
+  * @param baseFacets the base query restated as facet clauses, for requests
+  *                   where something else has taken over `q`
+  *                   (`harvest.discovery.partitionBaseFacets`)
+  */
+case class PrimoTenant(
+    endpoint: String,
+    viewParams: Seq[(String, String)],
+    apiKey: String,
+    baseQuery: String,
+    baseFacets: Seq[String] = Seq.empty
+) {
+  import PrimoIdDiscovery.{FacetJoin, encode}
+
+  def searchUrl(q: String, facets: Seq[String], offset: Int, limit: Int): URL = {
+    val multiFacets =
+      if (facets.isEmpty) Seq.empty else Seq("multiFacets" -> facets.mkString(FacetJoin))
+    val params = viewParams ++ Seq("q" -> q) ++ multiFacets ++ Seq(
+      "offset" -> offset.toString,
+      "limit" -> limit.toString,
+      "apikey" -> apiKey
+    )
+    new URL(s"$endpoint?" + params.map { case (k, v) => s"${encode(k)}=${encode(v)}" }.mkString("&"))
+  }
+}
+
+object PrimoTenant {
+
+  /** Resolves a hub's tenant settings. The view, the key and the base query
+    * have no safe default: they are what makes a request this hub's and not
+    * another's.
+    */
+  def from(shortName: String, conf: i3Conf): PrimoTenant = {
+    import PrimoIdDiscovery.{DefaultEndpoint, parseViewParams, splitFacets}
+    val h = conf.harvest
+    val d = h.discovery
+    def set(value: Option[String]) = value.map(_.trim).filter(_.nonEmpty)
+    def fail(message: String) = throw new RuntimeException(s"$shortName: $message")
+
+    val viewParams = parseViewParams(d.viewParams.getOrElse(""))
+    if (viewParams.isEmpty)
+      fail(
+        "harvest.discovery.viewParams is required (e.g. \"vid=DPLA,tab=dpla,scope=DPLA\"). " +
+          "It names the Primo view and cannot be guessed."
+      )
+    PrimoTenant(
+      endpoint = set(d.endpoint).getOrElse(DefaultEndpoint),
+      viewParams = viewParams,
+      apiKey = set(d.apiKey).orElse(set(h.apiKey)).getOrElse(
+        fail("no API key. Set harvest.apiKey (or harvest.discovery.apiKey).")
+      ),
+      baseQuery = set(d.query).orElse(set(h.query)).getOrElse(
+        fail("no base query. Set harvest.query: it is the hub's whole published set.")
+      ),
+      baseFacets = splitFacets(d.partitionBaseFacets.getOrElse(""))
+    )
+  }
+}
+
+/** A slice's row count, the ids and row count of its first page, and the
+  * tenant's facet counts for it, all from one request.
+  */
+private[api] case class Probe(total: Int, ids: Seq[String], rows: Int, facets: Seq[FacetCount] = Seq.empty)
+
+/** One facet of a result set, as the tenant reported it: each value and the
+  * number of rows carrying it.
+  */
+case class FacetCount(name: String, values: Seq[(String, Int)]) {
+  def sum: Int = values.map(_._2).sum
+  def largest: Int = if (values.isEmpty) 0 else values.map(_._2).max
+}
+
+/** How deep one query may page: offsets up to `maxOffset`, `pageLimit` rows
+  * each.
+  */
+case class Cap(maxOffset: Int, pageLimit: Int) {
+
+  /** Deepest record any single query can reach. */
+  def ceiling: Int = maxOffset + pageLimit
+}
+
+/** Part of a window: an optional title prefix and any number of facet clauses,
+  * all of which a record must satisfy.
+  */
+case class Slice(prefix: String = "", facets: Seq[String] = Seq.empty) {
+  def isRoot: Boolean = prefix.isEmpty && facets.isEmpty
+  def label: String =
+    if (isRoot) "(whole window)"
+    else (Option(prefix).filter(_.nonEmpty).map(p => s"title^'$p'").toSeq ++ facets).mkString("[", " & ", "]")
+}
+
+/** A way of cutting a slice into smaller ones. Whether it actually covers the
+  * slice on this tenant is for the caller to establish from the counts.
+  */
+sealed trait SlicingMethod {
+  def describe: String
+
+  /** What this method depends on working, on a given tenant. */
+  def kind: String = describe
+  def children(slice: Slice, alphabet: Seq[String]): Seq[Slice]
+}
+
+/** One slice per value of a facet the tenant returned for the result. */
+case class ByFacet(facet: FacetCount) extends SlicingMethod {
+  def describe: String = s"facet '${facet.name}'"
+  def children(slice: Slice, alphabet: Seq[String]): Seq[Slice] =
+    facet.values.map { case (value, _) =>
+      slice.copy(facets = slice.facets :+ PrimoIdDiscovery.facetClause(facet.name, value))
+    }
+}
+
+/** One slice per next character of the title. */
+case object ByTitlePrefix extends SlicingMethod {
+  def describe: String = "title prefix"
+  def children(slice: Slice, alphabet: Seq[String]): Seq[Slice] =
+    alphabet.map(c => slice.copy(prefix = slice.prefix + c))
+}
+
+/** One method tried on one slice: the non-empty slices it produced. */
+private[api] case class Attempt(method: SlicingMethod, children: Seq[(Slice, Probe)]) {
+  def sum: Int = children.map(_._2.total).sum
+}
 
 object PrimoIdDiscovery {
 
@@ -448,6 +665,211 @@ object PrimoIdDiscovery {
 
   val DiscoveryDirName = "discovery"
   val IdFileSuffix = ".ids"
+
+  /** One GET, no hidden retries.
+    *
+    * [[dpla.ingestion3.utils.HttpUtils.execute]] is the project's non-retrying
+    * send -- the retries live in `makeGetRequest`, which is the wrong contract
+    * here: a retry would multiply a refused request against the partner's
+    * endpoint and blur a hard refusal into a slow failure. Callers that want a
+    * retry decide for themselves which failures deserve one.
+    */
+  def readBody(url: URL, timeoutSeconds: Long = 60): String =
+    HttpUtils.execute(
+      HttpRequest
+        .newBuilder()
+        .uri(URI.create(url.toString))
+        .timeout(Duration.ofSeconds(timeoutSeconds))
+        .header("Accept", "application/json")
+        .GET()
+        .build()
+    )
+
+  /** A warning nobody should scroll past. `discover.sh` and the people reading
+    * a harvest log both look for these, so they are written one way.
+    */
+  def shout(logger: Logger, message: String): Unit = {
+    logger.warn("!" * 78)
+    logger.warn(message)
+    logger.warn("!" * 78)
+  }
+
+  /** Reads a numeric setting, naming the key when it is not a number. */
+  def number[A](shortName: String, raw: Option[String], key: String, default: A)(read: String => A): A =
+    raw.map(_.trim).filter(_.nonEmpty) match {
+      case None => default
+      case Some(v) =>
+        Try(read(v)).getOrElse(
+          throw new RuntimeException(s"$shortName: harvest.$key is not a number ('$v')")
+        )
+    }
+
+  /** Search requests one discovery run may make before it stops slicing and
+    * reports what it could not reach. A window that slices cleanly needs a few
+    * dozen; one that does not could otherwise probe a partner's endpoint for
+    * hours without getting anywhere.
+    */
+  val MaxRequests = 1500
+
+  /** Rows per page when the cap has to be derived rather than read from config. */
+  val DefaultPageLimit = 100
+
+  /** No tenant is expected to page deeper than this; the search for the cap
+    * starts here. Well above the documented 2,000.
+    */
+  val MaxDepthProbed = 8192
+
+  /** How many records deep one query may reach: one more than the deepest
+    * offset `served` accepts, found by bisection. `None` if not even offset 0
+    * is served.
+    *
+    * Assumes what every tenant seen so far does -- offsets are served up to a
+    * point and refused beyond it. Costs about 13 requests whatever the answer.
+    */
+  def servedDepth(served: Int => Boolean, max: Int = MaxDepthProbed): Option[Int] =
+    if (!served(0)) None
+    else if (served(max - 1)) Some(max)
+    else {
+      var lo = 0 // deepest offset known to be served
+      var hi = max - 1 // shallowest offset known to be refused
+      while (hi - lo > 1) {
+        val mid = (lo + hi) / 2
+        if (served(mid)) lo = mid else hi = mid
+      }
+      Some(lo + 1)
+    }
+
+  /** A cap for a tenant known only to serve offsets below `depth`.
+    *
+    * Kept inside `offset + limit <= depth`, the stricter of the two rules
+    * tenants apply, so it holds whichever rule this one uses.
+    */
+  def derivedCap(depth: Int): Cap = {
+    require(depth >= 1, s"depth must be at least 1 (got $depth)")
+    val pageLimit = math.min(DefaultPageLimit, depth)
+    Cap(maxOffset = depth - pageLimit, pageLimit = pageLimit)
+  }
+
+  /** Days of slack added to the time since the last complete run when picking
+    * a window: the facet's day boundaries are the tenant's, not ours.
+    */
+  val WindowMarginDays = 2L
+
+  /** The window to ask for: the narrowest that still reaches back past the last
+    * complete run, or the widest when there is no such run or none reaches.
+    *
+    * Windows are cumulative, so a narrower one is strictly less to page -- and
+    * less likely to overflow the ceiling at all.
+    */
+  def chooseWindow(windows: Seq[String], lastComplete: Option[LocalDate], today: LocalDate): Option[String] = {
+    val widest = widestWindow(windows)
+    lastComplete match {
+      case Some(last) if !last.isAfter(today) =>
+        val needed = ChronoUnit.DAYS.between(last, today) + WindowMarginDays
+        Option(windows).getOrElse(Seq.empty)
+          .flatMap(w => windowDays(w).map(days => (w, days)))
+          .filter(_._2 >= needed)
+          .sortBy(_._2)
+          .headOption
+          .map(_._1)
+          .orElse(widest)
+      case _ => widest
+    }
+  }
+
+  /** A facet with more values than this is not sliced by: each value is a
+    * request, and a list that long is usually a truncated top-N anyway.
+    */
+  val MaxFacetSlices = 80
+
+  /** The facet clause selecting one value of a facet the tenant reported.
+    *
+    * Creation date is the exception to `facet_<name>,include,<value>`: the
+    * tenant reports it per year but only filters on it as a range.
+    */
+  def facetClause(name: String, value: String): String = RangeFacets.get(name) match {
+    case Some(filter) => s"$filter,include,[$value TO $value]"
+    case None         => s"facet_$name,include,$value"
+  }
+
+  /** Facets Primo reports by value but filters only as a range, and the name
+    * each is filtered under.
+    */
+  val RangeFacets: Map[String, String] = Map("creationdate" -> "facet_searchcreationdate")
+
+  /** Ways to slice a result that is too large to page, most promising first.
+    *
+    * Facets are judged from the counts the tenant already sent, at no cost in
+    * requests. One qualifies only if its values add up to at least the whole
+    * result (otherwise it demonstrably misses records -- a truncated value
+    * list, or records without the field) and no single value is the whole
+    * result (otherwise it does not divide anything).
+    *
+    * Order: facets whose every slice already fits under the ceiling; then the
+    * title prefix; then facets that divide the result but leave slices needing
+    * another cut. Qualifying is not proof -- the caller still checks what the
+    * slices return.
+    */
+  def slicingMethods(
+      slice: Slice,
+      probed: Probe,
+      ceiling: Int,
+      windowFacet: String,
+      alphabet: Seq[String]
+  ): Seq[SlicingMethod] = {
+    // A facet already filtered on (or the window itself) cannot divide further.
+    val used = slice.facets.map(_.takeWhile(_ != ',')).toSet + windowFacet
+    def clauseName(name: String) = facetClause(name, "x").takeWhile(_ != ',')
+    val usable = probed.facets
+      .filter(f => !used.contains(clauseName(f.name)))
+      .filter(f => f.values.size >= 2 && f.values.size <= MaxFacetSlices)
+      .filter(f => f.sum >= probed.total && f.largest < probed.total)
+      // A facet whose values add up exactly is a partition on the counts
+      // alone; one that adds up to more overlaps, and has to be read back
+      // before it can be believed. Exact first, then the finest split.
+      .sortBy(f => (f.sum != probed.total, f.largest))
+    val (fitting, dividing) = usable.partition(_.largest <= ceiling)
+    val byTitle = if (alphabet.nonEmpty) Seq(ByTitlePrefix) else Seq.empty
+    fitting.map(ByFacet) ++ byTitle ++ dividing.map(ByFacet)
+  }
+
+  /** The top-level `facets` array of a Primo search response: the tenant's
+    * own breakdown of the result set. Not to be confused with the `facets`
+    * section inside each record's PNX.
+    */
+  def facetCountsOf(json: JValue): Seq[FacetCount] = json \ "facets" match {
+    case JArray(facets) =>
+      facets.flatMap { facet =>
+        val values = facet \ "values" match {
+          case JArray(vs) =>
+            vs.flatMap { v =>
+              (v \ "value", v \ "count") match {
+                case (JString(value), JInt(count)) => Some(value -> count.toInt)
+                case _                                                 => None
+              }
+            }
+          case _ => Nil
+        }
+        facet \ "name" match {
+          case JString(name) => Some(FacetCount(name, values))
+          case _             => None
+        }
+      }
+    case _ => Seq.empty
+  }
+
+  /** Holds the timestamp of the last run that read the whole window. Not an id
+    * file: it does not end in [[IdFileSuffix]], so nothing reads it as one.
+    */
+  val LastRunFileName = "_LAST_COMPLETE_RUN"
+
+  /** Parses the contents of [[LastRunFileName]]. */
+  def parseLastRun(raw: String): Option[LocalDateTime] =
+    Try(LocalDateTime.parse(Option(raw).getOrElse("").trim, FileTimestamp)).toOption
+
+  /** The most recent of some dates, if there are any. */
+  def latest(dates: Seq[LocalDate]): Option[LocalDate] =
+    dates.maxByOption(_.toEpochDay)
 
   /** Multiple facet clauses are joined by `|,|`, not `&` or a bare comma. */
   val FacetJoin = "|,|"
@@ -469,11 +891,21 @@ object PrimoIdDiscovery {
   val FileTimestamp: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
 
-  private val IdFileStamp = """^(\d{8})_\d{6}\.ids$""".r
+  private val IdFileStamp = ("""^(\d{8})_\d{6}""" + java.util.regex.Pattern.quote(IdFileSuffix) + "$").r
 
   /** Splits a comma-delimited config value, trimming and dropping blanks. */
   def splitList(raw: String): Seq[String] =
     Option(raw).getOrElse("").split(",").map(_.trim).filter(_.nonEmpty).toSeq
+
+  /** Splits a config value holding one or more facet clauses.
+    *
+    * A clause is itself comma-delimited (`facet_local5,include,DPLA`), so
+    * [[splitList]] would cut one clause into three fragments and the request
+    * built from them matches nothing. Several clauses are separated the way
+    * Primo joins them, with [[FacetJoin]].
+    */
+  def splitFacets(raw: String): Seq[String] =
+    Option(raw).getOrElse("").split(java.util.regex.Pattern.quote(FacetJoin)).map(_.trim).filter(_.nonEmpty).toSeq
 
   /** Splits a config value into single-character partition prefixes. */
   def splitChars(raw: String): Seq[String] =
@@ -523,9 +955,12 @@ object PrimoIdDiscovery {
     ((0 to maxOffset by pageLimit) :+ maxOffset).distinct.sorted
   }
 
-  /** The message of a throwable, falling back to its toString. */
+  /** The message of a throwable, falling back to its toString, with any API
+    * key removed. [[dpla.ingestion3.utils.HttpUtils.execute]] puts the whole
+    * request URL in its error, and these messages go to logs and to Slack.
+    */
   def messageOf(e: Throwable): String =
-    Option(e.getMessage).getOrElse(e.toString)
+    Option(e.getMessage).getOrElse(e.toString).replaceAll("(?i)(apikey=)[^&\\s]+", "$1REDACTED")
 
   /** The `docs` array of a Primo search response. */
   def docsOf(json: JValue): List[JValue] = json \ "docs" match {
@@ -535,9 +970,9 @@ object PrimoIdDiscovery {
 
   /** `info.total` -- the hub's own count for a query, independent of paging. */
   def totalOf(json: JValue): Option[Int] = json \ "info" \ "total" match {
-    case org.json4s.JsonAST.JInt(n)    => Try(n.toInt).toOption
-    case org.json4s.JsonAST.JLong(n)   => Try(n.toInt).toOption
-    case org.json4s.JsonAST.JDouble(n) => Try(n.toInt).toOption
+    case JInt(n)    => Try(n.toInt).toOption
+    case JLong(n)   => Try(n.toInt).toOption
+    case JDouble(n) => Try(n.toInt).toOption
     case JString(s)                    => Try(s.trim.toInt).toOption
     case _                             => None
   }
@@ -556,12 +991,16 @@ object PrimoIdDiscovery {
       case _                           => None
     }
 
-  /** Reads an id file, ignoring blank lines and `#` comments. */
+  /** Reads an id file, ignoring blank lines and `#` comments. Each id once, in
+    * the order first seen: looking a duplicate up again is pure waste against
+    * a partner's endpoint.
+    */
   def parseIdFile(lines: Iterator[String]): Seq[String] =
     lines
       .map(_.trim)
       .filter(l => l.nonEmpty && !l.startsWith("#"))
       .toSeq
+      .distinct
 
   /** Newest id file in a listing. The timestamp is fixed-width and zero-padded,
     * so lexical order is chronological order.

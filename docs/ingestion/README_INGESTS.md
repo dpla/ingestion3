@@ -136,44 +136,44 @@ Digital Virginias uses [multiple Github repositories](https://github.com/dplava)
 
 Then execute the harvest after updating the `virginas.harvest.endpoint` value in `i3.conf`
 
-### Getty
-Getty's Ex Libris Primo gateway caps any single query at `offset <= 1999` /
-`limit <= 1000`, so an offset-paging harvest silently returns ~2,000 of ~101,400
-records **and reports success**. That is how a 98% shortfall reached production
-in February 2026 — check the record count against `info.total`, not the exit code.
+### Primo hubs (Getty, Mississippi)
+The Ex Libris Primo Search API caps how deep one query can page — 2,999 records
+for Getty, 500 for Mississippi — so an offset-paging harvest silently returns the
+first page or three **and reports success**. That is how a 98% Getty shortfall
+reached production in February 2026.
 
-Getty is therefore harvested by `GettyRefreshHarvester`, which looks up every
-known record id directly and then asks Getty's `newrecords` facet for anything
-added in the last 90 days. Nothing special to run — `./scripts/ingest.sh getty`
-handles it, including routing through the Tailscale exit node that holds the
-allowlisted IP (`54.165.106.96`; Getty rejects our other static IP).
+Both hubs are therefore harvested by `PrimoRefreshHarvester`, which looks up
+every known record id directly. Nothing special to run — `./scripts/ingest.sh
+<hub>` handles it. A hub needs only its view and base query in `i3.conf`; how to
+look a record up, how deep a query may page and how to slice an oversized result
+are worked out against the tenant on each run. The detail is in
+[scripts/SCRIPTS.md](../../scripts/SCRIPTS.md) under "Primo hubs".
 
-Three things to know:
+Things to know:
 
-- **The seed.** `getty.harvest.seed` wins if set. Otherwise the harvester takes
-  the newest directory under `$DPLA_DATA/getty/harvest/` that contains a
-  `_SUCCESS` marker, so each ingest's output seeds the next one with no config
-  change and discovered ids carry forward on their own.
+- **The seed is automatic.** It is the newest completed harvest under
+  `$DPLA_DATA/<hub>/harvest/` plus every id banked by discovery under
+  `$DPLA_DATA/<hub>/discovery/`. Each ingest's output seeds the next one.
 
-  **On a box with no completed Getty harvest, there is nothing to find and the
-  harvest aborts** — the first run there must be given `getty.harvest.seed`
-  explicitly. Set it to either a harvest activity directory or a
-  newline-delimited id file ending `.txt` or `.ids` (the extension is the only
-  signal; any other suffix goes to the Avro reader and fails). Remove it once a
-  harvest has completed, so automatic carry-forward takes over again.
-
-  Use the override for exactly two things: bootstrapping a first run, and
-  backfilling from a specific older harvest. Not for routine ingests.
-- **Getty runs bi-monthly (Jan/Mar/May/Jul/Sep/Nov), not quarterly.** Discovery
-  reaches back only 90 days, so a quarterly cadence has no margin. The harvester
-  logs a `GETTY DISCOVERY GAP` warning if the gap since the previous harvest
-  exceeds 90 days — **if you see it, the harvest is not complete**, and the
-  warning names the date range whose records can no longer be recovered.
-- **This is a temporary method.** The `newrecords` window tops out at 90 days, and
-  the GETTY_OCP side (78,613 of 101,393 records) has no usable facets and cannot
-  be enumerated, so OCP coverage rests entirely on the seed. It prevents drift; it
-  does not guarantee completeness. The real fix is Ex Libris lifting the cap or
-  Getty providing a bulk feed.
+  **A hub's first run on this path must be given `<hub>.harvest.seed`
+  explicitly** — a harvest activity directory, or a newline-delimited id file
+  ending `.txt` or `.ids`. Remove it once a harvest has completed.
+- **New records come from discovery.** `scripts/discover.sh` asks the tenant's
+  `newrecords` facet for the last 90 days of additions and banks the ids. It runs
+  weekly from GitHub Actions for hubs with `harvest.discovery.enabled = true`,
+  and every harvest runs it once before looking anything up.
+- **The record count is checked against the hub's published total.** The
+  harvester reads `info.total` for `harvest.query` at the end of the run. Up to
+  0.5% short logs a `<HUB> TALLY GAP` warning; more than that fails the harvest.
+  `<HUB> TALLY NOT VERIFIED` means the total could not be read and the count was
+  not compared.
+- **A `DISCOVERY GAP`, `DISCOVERY INCOMPLETE` or `DISCOVERY FAILED` warning means
+  the harvest is not complete**, even though it did not fail.
+- **This is a workaround.** `newrecords` only sees records that are new to Primo,
+  so a record that already existed and was later added to what the hub publishes
+  to DPLA is never discovered; the tally check is the only thing that notices.
+  It prevents drift; it does not guarantee completeness. The real fix is Ex
+  Libris lifting the cap or the hub providing a bulk feed.
 
 ### NARA
 Please see the [NARA specific documentation](README_NARA.md)

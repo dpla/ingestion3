@@ -26,7 +26,9 @@ WHAT IS NOT WRONG (measured, so nobody re-litigates it)
 import json, os, queue, re, sys, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 
-KEY="l8xx87aeef957145450eaf117a6c1f0d8c71"
+# The key lives in i3.conf (mississippi.harvest.apiKey); export it before running:
+#   export MS_PRIMO_API_KEY=...
+KEY=os.environ.get("MS_PRIMO_API_KEY") or sys.exit("Set MS_PRIMO_API_KEY (mississippi.harvest.apiKey in i3.conf)")
 API="https://api-na.hosted.exlibrisgroup.com/primo/v1/search"
 VIEW={"vid":"01USM_INST:MDL","tab":"MDL","scope":"MDL","lang":"eng"}
 

@@ -9,9 +9,10 @@ existed only on the box's local disk.
 
 **They are not wired into the pipeline.** Nothing calls them; they are run by
 hand with `python3`. The long-term replacement for the discovery half is
-`PrimoIdDiscovery` / `scripts/discover.sh`; the refresh half is modelled on
-`GettyRefreshHarvester`. Keep these until Mississippi is harvesting through the
-Scala path, then delete them.
+`PrimoIdDiscovery` / `scripts/discover.sh`, and for the refresh half
+`PrimoRefreshHarvester`, which `MississippiProfile` now points at. Keep these
+until Mississippi has completed a harvest through the Scala path, then delete
+them: `msharvest.py` is still the only way to build a first seed from nothing.
 
 ## `msharvest.py`
 
@@ -48,3 +49,12 @@ Last run: **resolved 138,565, gone 405, errors 0 — a deficit of 253 (99.82%)**
   above returns `401 "Restricted offset for guest users"`. If USM ever gets moved
   to the authenticated tier the ceiling becomes 2,000 and the trie collapses from
   ~3,600 buckets to a few hundred.
+
+## Running them
+
+Both read the API key from the environment; it is not in the source.
+
+```bash
+export MS_PRIMO_API_KEY=...   # mississippi.harvest.apiKey in i3.conf
+python3 scripts/mississippi/msharvest.py
+```

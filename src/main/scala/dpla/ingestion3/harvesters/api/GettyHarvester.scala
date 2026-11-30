@@ -13,7 +13,7 @@ import org.apache.spark.sql.SparkSession
   * `offset <= 1999` and `limit <= 1000`, so paging stops at ~2,000 of ~101,400
   * records -- and reports SUCCESS, which is how a 98% shortfall reached
   * production in February 2026. [[GettyProfile]] points at
-  * [[GettyRefreshHarvester]] instead.
+  * [[PrimoRefreshHarvester]] instead.
   *
   * This class is kept deliberately: it is the correct implementation the moment
   * Ex Libris lifts the offset cap, which is the outcome we are pressing Getty

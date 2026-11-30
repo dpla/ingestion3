@@ -333,17 +333,16 @@ Node keys rotate every ~180 days; see scripts/SCRIPTS.md for details."
             || die "Failed to set Tailscale exit node — $PROVIDER endpoint requires whitelisted IP"
     fi
 
-    # Bank any ids this hub has added since the last scheduled discovery run,
-    # before the harvest reads its seed. Discovery runs on its own frequent
-    # schedule, but a harvest starting mid-interval would otherwise miss up to a
-    # full interval's worth of new records. A no-op for hubs not on the id path.
-    #
-    # Never fatal: a discovery failure costs at most one interval of new ids,
-    # while refusing to harvest costs the whole run. discover.sh has already
-    # posted to Slack by this point.
-    if [ -x "$SCRIPT_DIR/discover.sh" ]; then
-        "$SCRIPT_DIR/discover.sh" "$PROVIDER" --if-enabled \
-            || log_warn "Id discovery failed for $PROVIDER; harvesting with the ids already on hand"
+    # Hubs harvested by id read their seed from this box's disk: the previous
+    # harvest, plus ids banked by discovery. Bring back from S3 whatever a
+    # replaced box has lost -- banked ids always, and the previous harvest only
+    # if no complete one is here. The harvester makes its own discovery pass
+    # before it reads the seed, so nothing else needs running first.
+    if is_id_seeded_hub "$PROVIDER"; then
+        restore_discovery_ids "$PROVIDER" \
+            || log_warn "Could not restore banked ids for $PROVIDER from S3; using what is on this box"
+        restore_seed_harvest "$PROVIDER" \
+            || log_warn "No previous $PROVIDER harvest to seed from; the harvest will stop unless $PROVIDER.harvest.seed is set"
     fi
 
     SBT_OPTS="-Xmx15g"
@@ -372,6 +371,11 @@ Node keys rotate every ~180 days; see scripts/SCRIPTS.md for details."
         exit 1
     fi
     sync_step_to_s3 harvest "$HARVEST_TS_DIR"
+    # The harvest's own discovery pass may have banked ids; keep S3's copy current.
+    if [ "$SKIP_S3_SYNC" != true ] && [ -d "$DPLA_DATA/$PROVIDER/discovery" ]; then
+        "$SCRIPT_DIR/s3-sync.sh" "$PROVIDER" discovery \
+            || log_warn "Couldn't sync $PROVIDER discovery ids to S3 (continuing)"
+    fi
 
     slack_notify_resilient ":white_check_mark: *$PROVIDER harvest complete* (${HARVEST_RECORD_COUNT} records${_delivery_note}) — starting mapping"
 else

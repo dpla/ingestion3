@@ -918,6 +918,72 @@ run_files_missing_in_s3() {
     [[ $rc -le 1 ]] || return 2
 }
 
+# =============================================================================
+# Id-seeded hubs (PrimoRefreshHarvester): keeping the seed durable
+# =============================================================================
+# These hubs harvest by looking up ids they already hold: the previous harvest,
+# plus ids banked by discovery under <hub>/discovery/. Both are read from the
+# box's disk, which is not durable -- the box gets replaced. S3 holds a copy of
+# each, and these helpers bring them back before a run needs them.
+
+# id_seeded_hubs — hubs i3.conf gives a Primo view (harvest.discovery.viewParams),
+# one per line. A stand-in for "hubs harvested by PrimoRefreshHarvester", which
+# only the Scala profiles know: it reads flat `hub.key = value` lines, as the
+# conf is written, and a hub given a view while still on another harvester
+# would be listed too. Good enough for restoring files; not for anything that
+# decides what gets harvested.
+id_seeded_hubs() {
+    [[ -f "${I3_CONF:-}" ]] || return 0
+    sed -n -E 's/^[[:space:]]*([A-Za-z0-9_-]+)\.harvest\.discovery\.viewParams[[:space:]]*=.*/\1/p' "$I3_CONF" | sort -u
+}
+
+# is_id_seeded_hub <hub> — true if the hub is listed by id_seeded_hubs.
+is_id_seeded_hub() {
+    id_seeded_hubs | grep -qxF -- "$1"
+}
+
+# restore_discovery_ids <hub> — copy the hub's banked ids down from S3. Only
+# ever adds or refreshes local files; nothing local is deleted. A hub with
+# nothing banked in S3 is not an error.
+restore_discovery_ids() {
+    local hub="$1" dest="$DPLA_DATA/$1/discovery"
+    mkdir -p "$dest"
+    aws s3 sync "$(s3_stage_uri "$hub" discovery)/" "$dest/" --only-show-errors
+}
+
+# restore_seed_harvest <hub> — if the box holds no complete harvest for the hub,
+# download the newest complete one from S3 so the next harvest has a seed.
+# Does nothing when a complete harvest is already here. Returns 1 if there is
+# none here and none could be fetched.
+restore_seed_harvest() {
+    local hub="$1" dir="$DPLA_DATA/$1/harvest" runs newest src d
+    local run_re="^[0-9]{8}_[0-9]{6}-${hub}-OriginalRecord\\.avro\$"
+    # Same test the harvester applies: this hub's harvest, by name, and complete.
+    for d in "$dir"/*/; do
+        [[ -f "${d}_SUCCESS" ]] && basename "$d" | grep -Eq -- "$run_re" && return 0
+    done
+    runs=$(list_s3_complete_runs "$hub" harvest) || {
+        log_warn "No complete $hub harvest on this box, and S3 could not be listed"
+        return 1
+    }
+    newest=$(printf '%s\n' "$runs" | grep -E -- "$run_re" | sort | tail -1) || true
+    if [[ -z "$newest" ]]; then
+        log_warn "No complete $hub harvest on this box or in S3; the harvest needs $hub.harvest.seed"
+        return 1
+    fi
+    src="$(s3_stage_uri "$hub" harvest)/$newest"
+    log_info "No complete $hub harvest on this box; restoring $newest from S3 to seed from"
+    mkdir -p "$dir/$newest"
+    # _SUCCESS last, so a download that is cut short never looks complete.
+    if aws s3 sync "$src/" "$dir/$newest/" --exclude "_SUCCESS" --only-show-errors \
+        && aws s3 cp "$src/_SUCCESS" "$dir/$newest/_SUCCESS" --only-show-errors; then
+        record_data_history "$hub" RESTORED "$src/ -> $dir/$newest"
+    else
+        log_warn "Could not restore $newest from S3"
+        return 1
+    fi
+}
+
 # sync_run_to_s3 <hub> <stage> <local run dir> — upload one complete run dir,
 # _SUCCESS last. Any _SUCCESS already in S3 for the run is removed first, so a
 # repeat sync that's cut short leaves the run incomplete there too.

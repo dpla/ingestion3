@@ -653,50 +653,117 @@ batch-ingest.sh
      └── ingest.sh (for each hub)
 ```
 
-### Getty
+### Primo hubs (Getty, Mississippi)
 
-**Getty is harvested by Scala, not by a script here.** See
-`src/main/scala/dpla/ingestion3/harvesters/api/GettyRefreshHarvester.scala` —
-`./scripts/ingest.sh getty` is all you need, and it routes through the Tailscale
-exit node automatically (see the IP-restricted hubs section above).
+**These are harvested by Scala, not by a script here.** Both use
+`src/main/scala/dpla/ingestion3/harvesters/api/PrimoRefreshHarvester.scala`, and
+`./scripts/ingest.sh <hub>` is all you need. (For Getty it still routes through
+the Tailscale exit node; see the IP-restricted hubs section above.)
 
-It is worth knowing *why* it is unusual, because the failure mode is silent.
-Getty's Primo gateway caps any single query at `offset <= 1999` / `limit <= 1000`,
-so the offset-paging `GettyHarvester` returns ~2,000 of ~101,400 records **and
-reports success** — which is how a 98% shortfall reached production in February
-2026. `GettyRefreshHarvester` instead looks up every known record id directly
-(`q=rid,exact,<id>`, one record per request, no offset involved) and then asks
-Getty's `newrecords` facet for anything added in the last 90 days.
+It is worth knowing *why* they are unusual, because the failure mode is silent.
+The Primo Search API caps how deep one query can page: `offset + limit <= 2000`
+as documented, 2,999 in practice for Getty, and 500 for Mississippi, whose key is
+served on the guest tier. An offset-paging harvester therefore returns the first
+few hundred or few thousand records **and reports success** — which is how a 98%
+Getty shortfall reached production in February 2026. `PrimoRefreshHarvester`
+instead looks up every known record id directly, one record per request, with no
+offset involved.
 
-`getty.harvest.seed` wins if set; otherwise the harvester lists
-`$DPLA_DATA/getty/harvest/` and takes the newest directory carrying a `_SUCCESS`
-marker. So in steady state the seed needs no configuration — each run's output is
-automatically the next run's seed and discovered ids carry forward.
+**A hub needs two things in `i3.conf`: its view and its base query.**
+Everything else the tenant differs on is worked out against it on each run,
+because none of it can be relied on to stay put — Ex Libris changed the paging
+cap twice in 2026 — and because what works on one tenant does not on the next.
 
-**The exception is a first run on a box with no completed Getty harvest**: there
-is nothing to discover, and the harvest aborts telling you so. Give it
-`getty.harvest.seed` pointing at either a harvest activity directory or a
+| Worked out per run | How |
+|--------------------|-----|
+| How one record is asked for | The lookup forms in `LookupCandidates` are tried on a sample of ids already held; the first to return the very record asked for leads. An id it does not find is tried on the other forms before it is believed gone. (Seen so far: one tenant answers `rid,exact,<id>`, another only a keyword search on the id's bare number.) |
+| How deep one query may page | A configured cap is tried; if the tenant refuses it, or none is set, the deepest offset served is found by bisection and the cap derived from it. A refused configured cap logs `<HUB> PAGING CAP CHANGED`. |
+| Which `newrecords` window to read | The narrowest that reaches back to the last complete discovery run — a week, on the weekly schedule — or the widest if there is no such run. |
+| How to slice a window too large to page | By whichever method is shown to cover it: a facet the tenant returned for that result, or a leading-character title prefix. A method is used only if its slices add up to the whole, and where that cannot prove coverage the ids read back are counted too. `begins_with` is a character prefix on one tenant and a whole-word match on another, so no single method can be assumed. A run stops slicing after 1,500 requests and reports what it could not reach. |
+
+| Key | Purpose | Getty | Mississippi |
+|-----|---------|-------|-------------|
+| `harvest.query` | **Required.** The hub's whole published set; the tally target | `facet_local5,exact,DPLA` | `any,contains,**` |
+| `harvest.discovery.viewParams` | **Required.** The Primo view | `vid=DPLA,...` | `vid=01USM_INST:MDL,...` |
+| `harvest.discovery.partitionBaseFacets` | The base query restated as facets, where it has that form; added to every lookup | `facet_local5,include,DPLA` | unset |
+| `harvest.discovery.maxOffset` / `pageLimit` | Paging cap, as a hint to try first | `1999` / `1000` | `400` / `100` |
+| `harvest.lookup.query` (+ `digitsOnly`, `limit`) | Pins the lookup form instead of finding it | unset | unset |
+| `harvest.lookup.workers` | Concurrent lookups | default `6` | default |
+| `harvest.lookup.maxShortfall` | Tally tolerance | default `0.005` | default |
+
+**Where the ids come from.** The seed is the previous harvest plus every id
+banked by discovery:
+
+- *Previous harvest.* The harvester lists `$DPLA_DATA/<hub>/harvest/` and takes
+  the newest directory carrying a `_SUCCESS` marker. Each run's output is the
+  next run's seed, with nothing to configure.
+- *Discovery.* `PrimoIdDiscovery` asks the tenant's `newrecords` facet for
+  everything added in the last 90 days and writes the ids to
+  `$DPLA_DATA/<hub>/discovery/*.ids`. It runs weekly from GitHub Actions
+  (`discover.sh`, for hubs with `harvest.discovery.enabled = true`) and once at
+  the start of every harvest, whatever that flag says. The harvester runs that
+  pass itself; `ingest.sh` does not call `discover.sh`. A window that cannot be read in full is
+  still read as far as it goes, and the run is reported `INCOMPLETE` with what
+  was missed.
+
+**Both halves of the seed are kept in S3, and brought back when the box has
+lost them.** The harvester reads the seed from the box's disk, which is not
+durable. So `ingest.sh` syncs each harvest to S3 as it always has, syncs
+`<hub>/discovery/` after the harvest, and before the next one restores from S3
+whatever is missing: banked ids always (`restore_discovery_ids`), and the newest
+complete harvest only when the box holds none (`restore_seed_harvest`).
+`discover.sh` restores banked ids before each run and syncs them after.
+`prune-hub-data.sh` never touches `discovery/` and always keeps the newest
+harvests.
+
+**A hub's first run needs a seed handed to it**, because there is no id-keyed
+harvest to find. Set `<hub>.harvest.seed` to a harvest activity directory or a
 newline-delimited id file ending `.txt` or `.ids` — the extension is the only
 signal, so a `.csv` would be handed to the Avro reader and fail. Remove the
-override once a harvest has completed.
+override once a harvest has completed. Use it for first runs and for backfilling
+from a specific older harvest, never for routine ingests.
 
-So the override covers two cases, first-run bootstrapping and backfilling from a
-specific older harvest — never routine ingests.
+**A record that leaves the published set is dropped.** Where a hub's base query
+has a facet form (`partitionBaseFacets`), every lookup carries it, so a record
+whose id still resolves but which the hub no longer publishes to DPLA reads as
+gone.
 
-**Getty is scheduled bi-monthly, not quarterly, and that is deliberate.**
-Discovery reaches back only 90 days, so a quarterly cadence sits right on the
-edge: a run that slips by a few days leaves records in neither the seed nor the
-window, and no later run finds them. Bi-monthly leaves about a month of margin,
-and the harvester logs a loud `GETTY DISCOVERY GAP` warning if the interval since
-the previous harvest exceeds 90 days anyway. **If you see that warning, the run
-cannot be treated as complete** — it names the exact date range that was lost.
+**What stops a bad harvest from publishing:**
 
-**This is a temporary method with real gaps**, documented in the harvester's
-scaladoc and worth repeating: the `newrecords` window tops out at 90 days, and
-the GETTY_OCP side — 78,613 of 101,393 records — carries no usable facets and
-cannot be enumerated at all, so OCP coverage rests entirely on the seed. It keeps the aggregation from drifting; it
-does not guarantee DPLA holds every record Getty publishes. The real fix is Ex
-Libris lifting the offset cap or Getty providing a bulk feed.
+- a seed that could not reach the hub's published total even if every id
+  resolved — checked with one request before any lookups are made;
+- any lookup that neither resolved nor came back absent;
+- three consecutive 403s (our egress is no longer accepted);
+- fewer than half the seeded ids resolving;
+- **the tally check**: the record count is compared with the tenant's own
+  `info.total` for `harvest.query`. Up to `maxShortfall` short logs a
+  `<HUB> TALLY GAP` warning and the harvest stands; more than that fails it. If
+  the total cannot be read after retries the harvest stands but logs
+  `<HUB> TALLY NOT VERIFIED` — treat that run's completeness as unconfirmed.
+
+Discovery problems are warnings, not failures, because discovery is additive:
+`<HUB> DISCOVERY GAP` (more than the window has passed since the hub was last
+covered — it names the date range that was lost), `DISCOVERY INCOMPLETE`,
+`DISCOVERY FAILED`. **If you see one, the run cannot be treated as complete.**
+
+**Getty is scheduled bi-monthly, not quarterly.** Until its weekly discovery is
+switched on, the in-harvest pass is the only one it gets, and a quarterly cadence
+sits right on the edge of the 90-day window.
+
+**This is a workaround with real gaps:**
+
+- `newrecords` only flags records that are new to Primo. A record that already
+  existed and was later added to what the hub publishes to DPLA is never in the
+  window. Measured on Getty in November 2026: 65 long-standing Rosetta records
+  had entered the DPLA facet this way. Only the tally check notices, and it
+  cannot say which records they are.
+- Finding them means enumerating the collection, which needs something to
+  partition on. Getty's Rosetta side can be sliced by creation-date range;
+  Getty's OCP side (78,613 records) carries no usable facets at all.
+
+It keeps the aggregation from drifting; it does not guarantee DPLA holds every
+record a hub publishes. The real fix is Ex Libris lifting the offset cap or the
+hub providing a bulk feed.
 
 ## Updating This Documentation
 

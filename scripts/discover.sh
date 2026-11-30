@@ -83,6 +83,17 @@ echo "Config:  $I3_CONF"
 echo "Log:     $LOG_FILE"
 echo ""
 
+# Bring down the ids already banked before adding to them. The box's disk is not
+# durable: on a replaced box the history would otherwise start empty, and ids
+# banked but not yet harvested would exist only in S3, where no harvest reads.
+if [[ "$SYNC_S3" == "true" ]]; then
+    for hub_name in $(id_seeded_hubs); do
+        [[ "$HUB" == "all" || "$hub_name" == "$HUB" ]] || continue
+        restore_discovery_ids "$hub_name" \
+            || log_warn "Could not restore banked ids for $hub_name from S3; continuing with what is on this box"
+    done
+fi
+
 STATUS=0
 run_entry dpla.ingestion3.entries.ingest.DiscoverIdsEntry \
     --output="$DPLA_DATA" \

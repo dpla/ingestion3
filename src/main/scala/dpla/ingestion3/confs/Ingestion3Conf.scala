@@ -63,6 +63,14 @@ class Ingestion3Conf(confFilePath: String, providerName: Option[String] = None)
         deletes = getProp(providerConf, "harvest.delta.deletes"),
         sleep = getProp(providerConf, "harvest.sleep"),
         awsProfile = getProp(providerConf, "harvest.aws.profile"),
+        // Properties for id-seeded Primo harvests
+        lookup = Lookup(
+          query = getProp(providerConf, "harvest.lookup.query"),
+          digitsOnly = getProp(providerConf, "harvest.lookup.digitsOnly"),
+          limit = getProp(providerConf, "harvest.lookup.limit"),
+          workers = getProp(providerConf, "harvest.lookup.workers"),
+          maxShortfall = getProp(providerConf, "harvest.lookup.maxShortfall")
+        ),
         // Properties for Primo `newrecords` id discovery
         discovery = Discovery(
           enabled = getProp(providerConf, "harvest.discovery.enabled"),
@@ -198,10 +206,12 @@ case class Harvest(
     rows: Option[String] = None,
     query: Option[String] = None,
     apiKey: Option[String] = None,
-    // Id-seeded API harvests (Getty): path to the previous harvest's
-    // OriginalRecord Avro directory, or a newline-delimited id file. Each run's
-    // output is the next run's seed, so discovered ids carry forward.
+    // Id-seeded Primo harvests: path to a previous harvest's OriginalRecord
+    // Avro directory, or a newline-delimited id file. An override -- normally
+    // unset, because each run's output is found and used as the next run's seed.
     seed: Option[String] = None,
+    // Id-seeded Primo harvests: how one record is looked up
+    lookup: Lookup = Lookup(),
     // File delta
     // Process NARA ingest using a incremental update of records
     update: Option[String] = None, // Path to delta update records
@@ -213,13 +223,36 @@ case class Harvest(
     discovery: Discovery = Discovery()
 )
 
+/** Settings for [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]].
+  *
+  * Normally all unset. How a single record is asked for differs between Primo
+  * tenants, and the harvester finds the form that works at the start of each
+  * run; `query` pins one instead, for a tenant none of the known forms fit.
+  * The view itself is shared with discovery and is read from
+  * `harvest.discovery.viewParams`.
+  */
+case class Lookup(
+    // Pins the single-record query, `{id}` substituted. Unset: found at run time.
+    query: Option[String] = None,
+    // With `query`: substitute only the id's digits (drop a leading prefix)
+    digitsOnly: Option[String] = None,
+    // With `query`: rows requested per lookup. Above 1 for a keyword-style
+    // query that can match records other than the one asked for.
+    limit: Option[String] = None,
+    // Concurrent lookups. Each worker pauses `harvest.sleep` between requests.
+    workers: Option[String] = None,
+    // Largest fraction of the hub's published total the harvest may fall short
+    // by and still publish. Default 0.005.
+    maxShortfall: Option[String] = None
+)
+
 /** Settings for [[dpla.ingestion3.harvesters.api.PrimoIdDiscovery]].
   *
-  * Everything a Primo tenant differs on lives here, so wiring a new hub onto the
-  * id-discovery path is a config change and not a code change. Defaults suit
-  * Getty; a tenant with a lower paging cap (Mississippi's is `offset + limit <=
-  * 500`) must set `maxOffset` and `pageLimit` to match, or discovery will page
-  * past the ceiling and fail.
+  * Only the view and the base query have to be given. Everything else is either
+  * a Primo default or something discovery works out against the tenant on each
+  * run -- how deep it may page, which window to ask for, how to slice a result
+  * too large to page -- so wiring a new hub onto the id-discovery path is a
+  * config change and not a code change.
   */
 case class Discovery(
     enabled: Option[String] = None,
@@ -230,13 +263,16 @@ case class Discovery(
     query: Option[String] = None, // falls back to harvest.query
     newRecordsFacet: Option[String] = None,
     windows: Option[String] = None,
+    // The tenant's paging cap, as a hint. Tried first; if the tenant refuses
+    // it (or it is unset) the cap is measured instead.
     maxOffset: Option[String] = None,
     pageLimit: Option[String] = None,
-    // Used only when a window is too large to page and must be sliced
+    // Title-prefix slicing, one of the ways an oversized result may be cut
     partitionField: Option[String] = None,
     partitionAlphabet: Option[String] = None,
-    // Facet clauses restated while partitioning, because the prefix clause
-    // displaces the base query out of `q`
+    // The base query restated as facet clauses (several joined by `|,|`), for
+    // requests where something else has taken over `q`: a prefix clause while
+    // partitioning a window, and the id clause of every refresh-harvest lookup
     partitionBaseFacets: Option[String] = None,
     maxPartitionDepth: Option[String] = None,
     restSeconds: Option[String] = None
