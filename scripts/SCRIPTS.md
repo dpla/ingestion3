@@ -18,7 +18,8 @@ Scripts are grouped by purpose. Run from repo root (e.g. `./scripts/ingest.sh ma
 
 | Script | Purpose | Usage |
 |--------|---------|-------|
-| `ingest.sh` | Full pipeline (harvest → map → enrich → jsonl → S3 sync); self-re-execs under `setsid` to escape SSM's 60-min process-group kill | `./scripts/ingest.sh <hub>` |
+| `ingest.sh` | Full pipeline (harvest → map → enrich → jsonl → S3 sync); syncs each step's output to S3 as it finishes; self-re-execs under `setsid` to escape SSM's 60-min process-group kill | `./scripts/ingest.sh <hub> [--prune]` |
+| `prune-hub-data.sh` | Delete a hub's old runs from the box: keeps the newest 2 complete per step, deletes older ones once they're in S3 | `./scripts/prune-hub-data.sh <hub> [--dry-run] [--no-upload] [--keep N]` |
 | `ingest-watchdog.sh` | Cron watchdog: detects ingests killed by SIGKILL and alerts Slack | `*/5 * * * * /home/ec2-user/ingestion3/scripts/ingest-watchdog.sh` (via crontab) |
 | `harvest.sh` | Harvest records from OAI/API/file source | `./scripts/harvest.sh <hub>` |
 | `discover.sh` | Bank new record ids from a Primo hub's `newrecords` facet (ids only, no records) | `./scripts/discover.sh [<hub>\|all]` |
@@ -40,9 +41,12 @@ Scripts are grouped by purpose. Run from repo root (e.g. `./scripts/ingest.sh ma
 | `delete/delete-from-jsonl.sh` | Delete records from S3 JSONL files | `./scripts/delete/delete-from-jsonl.sh --hub <hub> <id>...` |
 | `communication/send-ingest-email.sh` | Send ingest summary email | `./scripts/communication/send-ingest-email.sh [--yes] <hub>` |
 | `generate_hub_stats.py` | Rebuild dashboard hub stats + GA4 item mapping in S3 | `./venv/bin/python scripts/generate_hub_stats.py` |
+| `generate_tag_sitemap.py` | Build aviation/bws item sitemaps from ES into s3://sitemaps.dp.la (run by `ingest_pipeline_python/5_post_indexer.py`) | `python3 scripts/generate_tag_sitemap.py --hub aviation\|bws [--dry-run]` |
 | `curated_membership.py` | Refresh the exhibition/source-set membership snapshot used by the JSONL export | `python3 scripts/curated_membership.py` |
 | *scheduling_emails* (Python) | Monthly pre-scheduling email to hub contacts | `./venv/bin/python -m scheduler.orchestrator.scheduling_emails [--month=N] --dry-run \| --draft \| --send` |
 | `status/ingest-status.sh` | Check ingest status (orchestrator or manual runs) | `./scripts/status/ingest-status.sh` |
+| *skip_safety_check.py* (Python) | Publish an ingest the >5% safety check blocked, after review: shows counts, asks, syncs only that snapshot, asks before the partner email. Refuses unfinished, empty, non-unique (or unchecked), already-synced or older-than-S3 snapshots, unreadable S3 state or previous count, and Community Webs/NARA. See `ingest_pipeline_python/README.md` | `python3 ingest_pipeline_python/helper_scripts/skip_safety_check.py <hub> [--snapshot <dir>]` |
+| *takedown.py* (Python) | Take items down from S3 and the live index with the dpla-takedown checks (source check, exact live-index count, asks before deleting, S3 before the live index, API verification; exits nonzero unless the final API checks pass. An S3 removal count that differs from the number expected doesn't change the exit status once you confirm continuing). See `ingest_pipeline_python/README.md` | `./venv/bin/python ingest_pipeline_python/helper_scripts/takedown.py <id>... \| -f ids.txt [--dry-run]` |
 | `communication/notify-harvest-failure.sh` | Send Slack and email (tech@dp.la) on harvest failure | `./scripts/communication/notify-harvest-failure.sh <hub> "<error>"` |
 | `status/hub-info.sh` | Show hub config from i3.conf | `./scripts/status/hub-info.sh <hub>` |
 | `status/s3-latest.sh` | Show latest S3 data for a hub (harvest/mapping/jsonl) | `./scripts/status/s3-latest.sh <hub>` |
@@ -61,7 +65,7 @@ All scripts use these environment variables (with sensible defaults):
 | `I3_CONF` | Path to i3.conf configuration | `$HOME/dpla/code/ingestion3-conf/i3.conf` |
 | `JAVA_HOME` | Java installation directory | Auto-detected |
 | `SPARK_MASTER` | Spark execution mode (pipeline parallelism) | `local[4]` |
-| `AWS_PROFILE` | AWS credentials profile | `dpla` |
+| `AWS_PROFILE` | AWS credentials profile. `common.sh` exports it only when set; otherwise the AWS CLI uses ambient credentials (the instance role on EC2). | unset |
 | `I3_JAR` | Override path to ingestion3 fat JAR | `$I3_HOME/target/scala-2.13/ingestion3-assembly-0.0.1.jar` |
 
 All scripts use the fat JAR via `run_entry` in common.sh. **The JAR is built automatically** when it is missing or when any Scala source under `src/main/scala` is newer than the JAR, so running `./scripts/harvest.sh indiana` (or ingest.sh, remap.sh, etc.) will run `sbt assembly` first when needed and then use the JAR. You can still build once manually to avoid a build delay on the first run:
@@ -75,7 +79,7 @@ cd "$I3_HOME" && sbt assembly
 
 All scripts source `common.sh` which provides:
 
-- **Env file:** When `$I3_HOME/.env` exists, `common.sh` sources it during init, so `SLACK_WEBHOOK`, `JAVA_HOME`, and other vars are set for pipeline runs and harvest-failure notifications without needing to run `source .env` first.
+- **Env file:** When `$I3_HOME/.env` exists, `common.sh` sources it during init, so `SLACK_BOT_TOKEN`, `JAVA_HOME`, and other vars are set for pipeline runs and Slack notifications without needing to run `source .env` first. `.env` overrides variables already in your environment, except `DPLA_DATA`, `I3_CONF` and `SPARK_MASTER`: if you set one of those (non-empty) before running a script, your value wins, e.g. `DPLA_DATA=/tmp/data ./scripts/s3-sync.sh hub`.
 
 - **Platform detection**: `$PLATFORM` is set to `macos` or `linux`
 - **Portable utilities**: `sed_i`, `get_script_dir`, `get_common_dir`
@@ -88,6 +92,7 @@ All scripts source `common.sh` which provides:
 - **IngestRemap runner**: `run_ingest_remap <input> <output> <conf> <name>` — convenience wrapper for IngestRemap
 - **Status writer**: `write_hub_status <hub> <status> [--error=msg]` — writes per-hub `.status` file for ingest-status.sh (used by ingest.sh, harvest.sh, remap.sh)
 - **Data finder**: `find_latest_data <provider> <step>` — finds the most recent timestamped directory for a pipeline step
+- **Run-dir S3 helpers**: `sync_run_to_s3 <hub> <step> <run dir>` uploads one complete run with its `_SUCCESS` last, removing any `_SUCCESS` already in S3 for that run first, so a run counts as in S3 only once the upload finished (a repeat upload included). It records `SYNCED` or `SYNC FAILED` with `record_data_history <hub> <action> <detail>`, which appends to `$I3_HOME/logs/data-history/<hub>.log`. `list_s3_stage_keys <hub> <step>` lists every object under the step as `<run>/<path>`. `list_s3_complete_runs <hub> <step>` lists the runs with a `_SUCCESS` in S3. Both return 1 if S3 can't be listed. `run_files_missing_in_s3 <run dir> <keys>` prints the run's local files that aren't in S3. `s3_stage_uri <hub> <step>` gives `s3://dpla-master-dataset/<prefix>/<step>`
 
 ### Example: Using common.sh in a new script
 
@@ -108,6 +113,44 @@ log_info "Platform is: $PLATFORM"
 ```
 
 ## Script Details
+
+### prune-hub-data.sh - Delete a hub's old runs from the box
+
+Frees disk on the ingest EC2 the same way NARA's prune does (`launch_nara.py` step 1b). It refuses `nara`, which has its own.
+
+```bash
+./scripts/prune-hub-data.sh <hub> --dry-run   # show what would happen; change nothing
+./scripts/prune-hub-data.sh <hub>             # do it
+./scripts/prune-hub-data.sh <hub> --keep 3    # keep 3 complete runs per step instead of 2
+```
+
+For each of `$DPLA_DATA/<hub>/{harvest,mapping,enrichment,jsonl}`:
+
+| Run | What happens |
+|-----|--------------|
+| One of the newest N with `_SUCCESS` (N = `--keep`, default 2) | Kept |
+| No `_SUCCESS` (incomplete) | Deleted |
+| Older, `_SUCCESS` and every local file of the run in `s3://dpla-master-dataset/<prefix>/<step>/<run>/` | Deleted |
+| Older, `_SUCCESS` in S3 but some files missing there (an interrupted sync) | Kept |
+| Older harvest/mapping/enrichment run, not in S3 | Synced to S3 (`_SUCCESS` last), then deleted. If the sync fails, kept. With `--no-upload` (what `ingest.sh --prune --skip-s3-sync` passes), kept |
+| Older JSONL snapshot, not in S3 | Kept, and never uploaded by the prune. The indexer reads each hub's newest JSONL in S3, and a snapshot that isn't there was held back on purpose (safety check, `--skip-s3-sync`) |
+| Step where S3 can't be listed | Complete runs kept |
+| Step with no complete run | Everything kept |
+
+Before it starts, it checks once whether a pipeline step for the hub is running (a Spark entry with `--name=<hub>`, or `ingest.sh`/`harvest.sh`/`remap.sh`/… for the hub), and does nothing if one is. It holds no lock, so a step started after that check isn't stopped and isn't seen; don't start one by hand during a prune. It exits 1 if a sync or S3 listing failed or a run was only partly in S3, so some runs were kept.
+
+**History:** every run it deletes, and every run synced to S3 by it or by `ingest.sh`'s step syncs, is appended to `$I3_HOME/logs/data-history/<hub>.log` on the box (`record_data_history` in `common.sh`). One tab-separated line each: UTC time, hub, `SYNCED` / `SYNC FAILED` / `DELETED`, and the path (with the S3 destination, or why it was deleted). Unlike `<hub>-ingest.log`, which each launch overwrites, it's never cleared. A `--dry-run` writes nothing.
+
+```bash
+tail -n 50 /home/ec2-user/ingestion3/logs/data-history/<hub>.log
+```
+
+**How it's run:**
+- **Launcher:** `3_launch_ingest.py` shows the `--dry-run` output and asks. On yes, it launches `ingest.sh <hub> --prune`, which runs the prune before the harvest. A failed prune is a Slack warning, not a failure, and the disk checks still apply.
+- **CI:** `--non-interactive` launches (GitHub Actions) never prune.
+- **Manually:** on the box, as `ec2-user`, from the ingestion3 checkout.
+
+**Step syncs:** so that old runs can be deleted, `ingest.sh` syncs each step's output to S3 as soon as the step finishes: harvest, mapping, enrichment (`sync_run_to_s3`). The JSONL is synced in step 5 as before, after the safety checks. A failed step sync is a Slack warning and the run continues; the next prune syncs it instead. `--skip-s3-sync` skips the step syncs too.
 
 ### ingest-watchdog.sh - SIGKILL Watchdog
 
@@ -142,6 +185,7 @@ watchdog automatically.
 |----------|-------------|
 | `SLACK_BOT_TOKEN` | Bot token for Slack `chat.postMessage` API |
 | `SLACK_CHANNEL` | Channel ID to post to (default: `C02HEU2L3` = `#tech-alerts`) |
+| `SLACK_MIRROR_WEBHOOK` | Optional Incoming Webhook URL for a second workspace; every `slack_notify` / watchdog / orchestrator message is also posted there (best-effort) |
 
 ### ingest.sh - Full Pipeline
 
@@ -173,9 +217,37 @@ fi
 
 **Normalization is required:** `ps -o sid=` space-pads the output to a fixed-width column, e.g. `  1234`. Comparing that directly with the bare integer `$$` (`1234`) always evaluates as unequal, causing an infinite re-exec loop. `| awk '{print $1}'` extracts the numeric field and removes surrounding whitespace.
 
+#### File hubs: which delivery is harvested
+
+For a hub with `harvest.type = "file"` and an `s3://` endpoint, `ingest.sh` and `harvest.sh` don't harvest the i3.conf endpoint as written. They harvest the **newest dated delivery** in the bucket it names, so i3.conf only needs the bucket (e.g. `florida.harvest.endpoint = "s3://dpla-hub-fl/"`). An endpoint that still names a dated folder or file works too: only its bucket is used. Hubs with a local-path endpoint (ct, community-webs, virginias, ...) are unaffected.
+
+Deliveries can be dated folders (`2026-11-02/`, `20261102/`, `11022026/`) or dated files (`SSDN-2026-11-03.jsonl`). Folders and files are compared by the date in their name. Entries with no date in their name are ignored.
+
+| Newest delivery | What happens |
+|---|---|
+| From the current month | Harvested. Rerunning in the same month is fine. |
+| From an earlier month, not published yet | Harvested, with a Slack warning that it's from an earlier month. |
+| From an earlier month, already published | The harvest **fails** before starting: there's no new delivery. |
+| None (empty bucket, no dated entries), the bucket can't be listed, or no endpoint in i3.conf | The harvest **fails** before starting: there's nothing to harvest. |
+| From an earlier month, and the hub's JSONL in `dpla-master-dataset` can't be listed (e.g. access denied) | The harvest **fails** before starting, rather than risk re-publishing it. |
+
+"Already published" means the delivery is in the hub's **newest JSONL snapshot** in `s3://dpla-master-dataset/<hub>/jsonl/`, the one the index rebuild reads (sparkindexer takes each hub's last snapshot in sort order). Harvests aren't checked: a harvest isn't necessarily published, and harvests made before `ingest.sh` began syncing each step aren't in S3.
+
+To know which delivery a snapshot came from, file harvests record it as `Endpoint:` in their `_MANIFEST`, and `ingest.sh` copies that into the JSONL snapshot as a `_DELIVERY` file that syncs to S3 with it (`write_delivery_marker` in `common.sh`). Runs that reuse a harvest (`--skip-harvest`, `--resume-from`) carry it over too. Snapshots without `_DELIVERY` (made before this, or by the orchestrator, which doesn't write it) fall back to dates: a snapshot made on or after the delivery's date counts as having published it. A remap made after a new delivery arrived but before it was harvested would wrongly count it, so for those older snapshots check the hub's JSONL dates against its deliveries if a result looks off.
+
+To harvest a specific delivery anyway (e.g. to re-publish one that's already in the index), set `FILE_DELIVERY`:
+
+```bash
+FILE_DELIVERY=s3://dpla-hub-ohio/2026-09-16/ ./scripts/ingest.sh ohio
+```
+
+This skips the search and the already-published check. The harvest reads a temporary copy of i3.conf pointing at the chosen delivery; i3.conf itself is never changed. The logic is in `ingest_pipeline_python/helper_scripts/resolve_file_delivery.py`, called through `resolve_file_delivery` in `common.sh`. To see what each file hub's next harvest would pick without running anything, use `python3 ingest_pipeline_python/helper_scripts/file_deliveries.py [--month N]`.
+
 #### IP-restricted hubs (TAILSCALE_EXIT_NODE)
 
 Some partners whitelist specific source IPs on their OAI endpoints. For those hubs, `ingest.sh` automatically routes harvest traffic through a Tailscale exit node that holds the whitelisted IP. The exit node is set before the harvest step and cleared (and tailscaled stopped) immediately after, so downstream steps (mapping, enrichment, S3 sync) use normal routing. On failure, the same cleanup runs best-effort via an EXIT trap — it attempts to clear the exit node and stop `tailscaled` even when the harvest fails.
+
+Before setting the exit node, `ingest.sh` waits up to 30s for Tailscale to report `Running`, then up to 30s more for the exit node to appear in the box's peer list. Tailscale reports `Running` before the peer list has loaded, and setting the exit node too early fails with `no node found in netmap with IP …`. If the node never appears, the harvest stops with `Tailscale exit node … didn't appear in this box's peer list within 30s`; check `tailscale status` on the box and that `main-vpc` is online.
 
 The exit node is configured per-provider in a `case` block near the top of `ingest.sh`:
 
@@ -239,7 +311,22 @@ Handles NARA's large dataset with delta updates. Located in `scripts/harvest/`:
 ./scripts/harvest/nara-ingest.sh --month=202602 --force-sync       # re-download base from S3
 ./scripts/harvest/nara-ingest.sh --skip-to-pipeline --harvest=/path/to/merged.avro
 ./scripts/harvest/nara-ingest.sh --month=202512,202602             # multi-month
+./scripts/harvest/nara-ingest.sh --month=202602 --run-id=20261021  # resume an earlier run
+./scripts/harvest/nara-ingest.sh --month=202512,202602 --run-id=20261021 --skip-delete-check-month=202512  # resume past the zero-delete gate for 202512 only
 ```
+
+Each run works in `delta/<month>/<run id>/` (default run id: today, `YYYYMMDD`),
+so rerunning a month never reuses an earlier run's preprocessing, delta harvest,
+or delete files. Steps are skipped only when they already finished in the same run:
+preprocessing once it wrote `.preprocess_complete`, the delta harvest once it has a
+`_MANIFEST`, and the merge once its `_SUMMARY.txt` names the same delta and (with
+`--base`, or for later months of a multi-month run) the same base.
+A run id that isn't a `YYYYMMDD` date also needs `--datestamp=YYYYMMDD`.
+
+After a zero-delete gate halt, the halt message prints the resume command. For
+`--month` runs it adds `--skip-delete-check-month=<halted month>`, so later months
+in the rerun are still checked (`--skip-delete-check` turns the gate off for all).
+Tests: `./scripts/tests/test-nara-gate.sh`.
 
 `--force-sync` downloads only the **single latest** merged base harvest from S3
 (~34 GB) rather than the full historical prefix. Only the most recent base is
@@ -274,7 +361,6 @@ Export Community Webs SQLite database to JSONL and ZIP for harvest. Internet Arc
 ```bash
 ./scripts/harvest/community-webs-export.sh                        # Auto-detect latest *.db
 ./scripts/harvest/community-webs-export.sh --db=/path/to/file.db  # Explicit DB path
-./scripts/harvest/community-webs-export.sh --update-conf          # Also update i3.conf endpoint
 ./scripts/harvest/community-webs-export.sh --skip-validate        # Skip JSONL schema validation (not recommended)
 ```
 
@@ -284,14 +370,18 @@ The script validates the JSONL against the expected harvest schema (required `id
 
 ### community-webs-ingest.sh - Community Webs Ingest
 
-Orchestrates export + harvest + (optional) full pipeline. Located in `scripts/harvest/`:
+Runs export + harvest + mapping + enrichment + jsonl + safety check, then stops for review. Nothing is published to `dpla-master-dataset` or emailed to the hub contacts until `--send`, which syncs only the reviewed snapshot. Slack reports every stage, including export and harvest. Located in `scripts/harvest/`; normally launched with `ingest_pipeline_python/special_cases/community-webs/launch_cw.py`.
 
 ```bash
-./scripts/harvest/community-webs-ingest.sh              # Export + harvest only
-./scripts/harvest/community-webs-ingest.sh --full       # Export + harvest + mapping + enrichment + jsonl
-./scripts/harvest/community-webs-ingest.sh --skip-export  # Harvest only (endpoint must already point to ZIP)
-./scripts/harvest/community-webs-ingest.sh --db=/path/to/db --update-conf
+./scripts/harvest/community-webs-ingest.sh --db=/path/to/db   # Full run, stops for review
+./scripts/harvest/community-webs-ingest.sh --skip-export      # Same, reusing the current ZIP
+./scripts/harvest/community-webs-ingest.sh --send             # After review: S3 sync + partner email
+./scripts/harvest/community-webs-ingest.sh --send --force     # Send despite a blocked safety check
 ```
+
+`community-webs.harvest.endpoint` stays fixed at `$DPLA_DATA/community-webs/originalRecords/`, and the script stops if it points anywhere else. The export copies the newest ZIP to the top of that folder, replacing the previous one, and keeps a dated copy.
+
+`ingest.sh --skip-email` skips the partner email for any hub. `ingest.sh --outputs-file <path>` records the run's JSON-L and mapping dirs, which `community-webs-ingest.sh` uses to pair them.
 
 ### delete-by-id.sh - Elasticsearch Delete
 
@@ -320,6 +410,8 @@ DRY_RUN=true ./scripts/delete/delete-from-jsonl.sh --hub cdl -f ids.txt
 
 > **Note**: For better performance, use `delete-from-jsonl.py` instead.
 
+`delete-from-jsonl.py --dry-run` (or `DRY_RUN=true`) reads every file without modifying S3 and prints `Total matching records` and `Matches per ID`, so it doubles as a read-only check of whether IDs are still in a hub's newest JSONL. Trust a 0 only if the run exits 0 with no file errors. Pass `--bucket dpla-master-dataset` explicitly so an exported `S3_BUCKET` can't redirect it. It reads `.gz`, `.jsonl` and `.json` files; blank lines aren't counted as records. Lines that aren't valid JSON are kept as-is but reported as `Unparseable lines`, and the script exits 1, since their IDs weren't checked.
+
 ### generate_hub_stats.py - Dashboard Hub Stats and Item Mapping
 
 Rebuilds the three dashboard-analytics inputs in `s3://dashboard-analytics/hub-stats/` after each monthly index rebuild:
@@ -331,7 +423,7 @@ Rebuilds the three dashboard-analytics inputs in `s3://dashboard-analytics/hub-s
 ./venv/bin/python scripts/generate_hub_stats.py
 ```
 
-Run on the ingest EC2 on day 5 of the month or later (GA4 settles the prior month for ~72 hours; the script warns on earlier runs). `post_indexer.py` step 4 runs it via SSM with system `python3`, so its dependencies (`boto3`, `google-analytics-data`) must be installed for that interpreter on the EC2. The two hub stats files upload first; if `item_data_providers.json` cannot be updated the script exits non-zero so post_indexer alerts.
+Run on the ingest EC2 on day 5 of the month or later (GA4 settles the prior month for ~72 hours; the script warns on earlier runs). `ingest_pipeline_python/5_post_indexer.py` step 4 runs it via SSM with system `python3`, so its dependencies (`boto3`, `google-analytics-data`) must be installed for that interpreter on the EC2. The two hub stats files upload first; if `item_data_providers.json` cannot be updated the script exits non-zero so post_indexer alerts.
 
 **Environment**: `ES_HOST`, `ES_PORT`, `AWS_PROFILE` (omit on EC2), `GA4_PROPERTY_ID` (required for the item mapping), `GA4_SECRET_NAME` (default `dpla/ga4-service-account`), `GA4_HISTORY_START` (default `2025-07-18`, the `event_label` custom dimension's registration date — GA4 returns nothing before it).
 
@@ -560,6 +652,51 @@ batch-ingest.sh
      │
      └── ingest.sh (for each hub)
 ```
+
+### Getty
+
+**Getty is harvested by Scala, not by a script here.** See
+`src/main/scala/dpla/ingestion3/harvesters/api/GettyRefreshHarvester.scala` —
+`./scripts/ingest.sh getty` is all you need, and it routes through the Tailscale
+exit node automatically (see the IP-restricted hubs section above).
+
+It is worth knowing *why* it is unusual, because the failure mode is silent.
+Getty's Primo gateway caps any single query at `offset <= 1999` / `limit <= 1000`,
+so the offset-paging `GettyHarvester` returns ~2,000 of ~101,400 records **and
+reports success** — which is how a 98% shortfall reached production in February
+2026. `GettyRefreshHarvester` instead looks up every known record id directly
+(`q=rid,exact,<id>`, one record per request, no offset involved) and then asks
+Getty's `newrecords` facet for anything added in the last 90 days.
+
+`getty.harvest.seed` wins if set; otherwise the harvester lists
+`$DPLA_DATA/getty/harvest/` and takes the newest directory carrying a `_SUCCESS`
+marker. So in steady state the seed needs no configuration — each run's output is
+automatically the next run's seed and discovered ids carry forward.
+
+**The exception is a first run on a box with no completed Getty harvest**: there
+is nothing to discover, and the harvest aborts telling you so. Give it
+`getty.harvest.seed` pointing at either a harvest activity directory or a
+newline-delimited id file ending `.txt` or `.ids` — the extension is the only
+signal, so a `.csv` would be handed to the Avro reader and fail. Remove the
+override once a harvest has completed.
+
+So the override covers two cases, first-run bootstrapping and backfilling from a
+specific older harvest — never routine ingests.
+
+**Getty is scheduled bi-monthly, not quarterly, and that is deliberate.**
+Discovery reaches back only 90 days, so a quarterly cadence sits right on the
+edge: a run that slips by a few days leaves records in neither the seed nor the
+window, and no later run finds them. Bi-monthly leaves about a month of margin,
+and the harvester logs a loud `GETTY DISCOVERY GAP` warning if the interval since
+the previous harvest exceeds 90 days anyway. **If you see that warning, the run
+cannot be treated as complete** — it names the exact date range that was lost.
+
+**This is a temporary method with real gaps**, documented in the harvester's
+scaladoc and worth repeating: the `newrecords` window tops out at 90 days, and
+the GETTY_OCP side — 78,613 of 101,393 records — carries no usable facets and
+cannot be enumerated at all, so OCP coverage rests entirely on the seed. It keeps the aggregation from drifting; it
+does not guarantee DPLA holds every record Getty publishes. The real fix is Ex
+Libris lifting the offset cap or Getty providing a bulk feed.
 
 ## Updating This Documentation
 

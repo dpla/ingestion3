@@ -194,6 +194,110 @@ test_common_sh() {
 }
 
 # =============================================================================
+# Test: caller-set DPLA_DATA / I3_CONF / SPARK_MASTER win over .env
+# =============================================================================
+
+test_env_precedence() {
+    echo ""
+    echo "=========================================="
+    echo "  Testing .env precedence in common.sh"
+    echo "=========================================="
+
+    local common_sh="$SCRIPTS_DIR/common.sh"
+    local tmpdir
+    tmpdir=$(mktemp -d)
+    cat > "$tmpdir/.env" <<'EOF'
+DPLA_DATA=/from-dotenv/data
+I3_CONF=/from-dotenv/i3.conf
+SPARK_MASTER=local[2]
+SLACK_CHANNEL=from-dotenv
+EOF
+
+    run_test "Caller DPLA_DATA/I3_CONF/SPARK_MASTER beat .env" \
+        "env -i HOME=\"\$HOME\" PATH=\"\$PATH\" I3_HOME='$tmpdir' DPLA_DATA='/from caller/data' I3_CONF=/from-caller/i3.conf SPARK_MASTER='local[6]' \
+         bash -c 'source \"$common_sh\" && [ \"\$DPLA_DATA\" = \"/from caller/data\" ] && [ \"\$I3_CONF\" = /from-caller/i3.conf ] && [ \"\$SPARK_MASTER\" = \"local[6]\" ]'"
+
+    run_test ".env applies when the caller sets nothing" \
+        "env -i HOME=\"\$HOME\" PATH=\"\$PATH\" I3_HOME='$tmpdir' \
+         bash -c 'source \"$common_sh\" && [ \"\$DPLA_DATA\" = /from-dotenv/data ] && [ \"\$I3_CONF\" = /from-dotenv/i3.conf ] && [ \"\$SPARK_MASTER\" = \"local[2]\" ]'"
+
+    run_test ".env still wins for other variables" \
+        "env -i HOME=\"\$HOME\" PATH=\"\$PATH\" I3_HOME='$tmpdir' SLACK_CHANNEL=from-caller \
+         bash -c 'source \"$common_sh\" && [ \"\$SLACK_CHANNEL\" = from-dotenv ]'"
+
+    rm -rf "$tmpdir"
+}
+
+# =============================================================================
+# Test: resolve_file_delivery (common.sh) reads the resolver's output
+# =============================================================================
+# A stub venv/bin/python stands in for resolve_file_delivery.py and prints
+# whatever STUB_OUT / STUB_RC say, so this checks only the shell wrapper:
+# exit codes, the variables it sets, and HARVEST_CONF / temp-file handling.
+
+test_resolve_file_delivery_shell() {
+    echo ""
+    echo "=========================================="
+    echo "  Testing resolve_file_delivery (common.sh)"
+    echo "=========================================="
+
+    local common_sh="$SCRIPTS_DIR/common.sh"
+    local tmpdir
+    tmpdir=$(mktemp -d)
+    mkdir -p "$tmpdir/venv/bin"
+    cat > "$tmpdir/venv/bin/python" <<'EOF'
+#!/usr/bin/env bash
+# Write the out-conf like the real resolver does on RESULT=ok.
+while [ $# -gt 0 ]; do [ "$1" = "--out-conf" ] && out="$2"; shift; done
+printf '%b' "$STUB_OUT"
+case "$STUB_OUT" in *RESULT=ok*) echo resolved > "$out" ;; esac
+exit "${STUB_RC:-0}"
+EOF
+    chmod +x "$tmpdir/venv/bin/python"
+    cat > "$tmpdir/i3.conf" <<'EOF'
+ohio.harvest.type = "file"
+ohio.harvest.endpoint = "s3://dpla-hub-ohio/"
+gpo.harvest.type = "localoai"
+EOF
+    local base="env -i HOME=\"\$HOME\" PATH=\"\$PATH\" I3_HOME='$tmpdir' I3_CONF='$tmpdir/i3.conf' TMPDIR='$tmpdir'"
+
+    run_test "resolve_file_delivery: ok sets HARVEST_CONF to the resolved copy" \
+        "$base STUB_OUT='RESULT=ok\nDELIVERY=s3://dpla-hub-ohio/2026-11-02/\nCURRENT_MONTH=no\n' \
+         bash -c 'source \"$common_sh\" && resolve_file_delivery ohio && [ \"\$HARVEST_CONF\" != \"\$I3_CONF\" ] && [ \"\$(cat \"\$HARVEST_CONF\")\" = resolved ] && [ \"\$FILE_DELIVERY_URI\" = s3://dpla-hub-ohio/2026-11-02/ ] && [ \"\$FILE_DELIVERY_CURRENT\" = no ] && rm -f \"\$HARVEST_CONF\"'"
+
+    run_test "resolve_file_delivery: already published returns 3, no temp conf left" \
+        "$base STUB_OUT='RESULT=published\nDELIVERY=s3://dpla-hub-ohio/2026-09-16/\nLAST_SNAPSHOT=20260920_101010-ohio-MAP3_1.IndexRecord.jsonl\n' STUB_RC=3 \
+         bash -c 'source \"$common_sh\"; rc=0; resolve_file_delivery ohio || rc=\$?; [ \$rc -eq 3 ] && [ \"\$HARVEST_CONF\" = \"\$I3_CONF\" ] && [ -n \"\$FILE_DELIVERY_LAST\" ] && ! ls \"$tmpdir\"/i3-ohio-conf.* >/dev/null 2>&1'"
+
+    run_test "resolve_file_delivery: nothing to harvest returns 2 with the reason" \
+        "$base STUB_OUT='RESULT=none\nREASON=no dated delivery in s3://dpla-hub-ohio/\n' STUB_RC=2 \
+         bash -c 'source \"$common_sh\"; rc=0; resolve_file_delivery ohio || rc=\$?; [ \$rc -eq 2 ] && [ \"\$FILE_DELIVERY_REASON\" = \"no dated delivery in s3://dpla-hub-ohio/\" ]'"
+
+    run_test "resolve_file_delivery: non-file hub is left alone" \
+        "$base STUB_OUT='should not run' STUB_RC=9 \
+         bash -c 'source \"$common_sh\" && resolve_file_delivery gpo && [ \"\$HARVEST_CONF\" = \"\$I3_CONF\" ] && [ -z \"\$FILE_DELIVERY_RESULT\" ]'"
+
+    run_test "resolve_file_delivery: no RESULT line is an error" \
+        "$base STUB_OUT='' STUB_RC=0 \
+         bash -c 'source \"$common_sh\"; rc=0; resolve_file_delivery ohio || rc=\$?; [ \$rc -eq 1 ]'"
+
+    # write_delivery_marker: copies the harvest manifest's Endpoint into the
+    # JSONL snapshot as _DELIVERY (s3:// only).
+    mkdir -p "$tmpdir/h-file" "$tmpdir/h-oai" "$tmpdir/h-local" "$tmpdir/j1" "$tmpdir/j2" "$tmpdir/j3"
+    printf 'Activity: Harvest\nEndpoint: s3://dpla-hub-nypl/nypl-20260820.zip\nRecord count: 5\n' > "$tmpdir/h-file/_MANIFEST"
+    printf 'Activity: Harvest\nRecord count: 5\n' > "$tmpdir/h-oai/_MANIFEST"
+    printf 'Activity: Harvest\nEndpoint: /mnt/data/ct/originalRecords/\n' > "$tmpdir/h-local/_MANIFEST"
+
+    run_test "write_delivery_marker: writes the s3 delivery into the snapshot" \
+        "$base bash -c 'source \"$common_sh\" && write_delivery_marker \"$tmpdir/h-file\" \"$tmpdir/j1\" && [ \"\$(cat \"$tmpdir/j1/_DELIVERY\")\" = s3://dpla-hub-nypl/nypl-20260820.zip ]'"
+
+    run_test "write_delivery_marker: nothing for harvests without an s3 Endpoint" \
+        "$base bash -c 'source \"$common_sh\" && write_delivery_marker \"$tmpdir/h-oai\" \"$tmpdir/j2\" && write_delivery_marker \"$tmpdir/h-local\" \"$tmpdir/j3\" && write_delivery_marker \"$tmpdir/missing\" \"$tmpdir/j3\" && [ ! -e \"$tmpdir/j2/_DELIVERY\" ] && [ ! -e \"$tmpdir/j3/_DELIVERY\" ]'"
+
+    rm -rf "$tmpdir"
+}
+
+# =============================================================================
 # Test: All scripts have valid bash syntax
 # =============================================================================
 
@@ -213,6 +317,7 @@ test_syntax() {
         "ingest.sh"
         "jsonl.sh"
         "mapping.sh"
+        "prune-hub-data.sh"
         "remap.sh"
         "s3-sync.sh"
         "communication/notify-harvest-failure.sh"
@@ -253,6 +358,7 @@ test_python_syntax() {
 
     local scripts=(
         "generate_hub_stats.py"
+        "generate_tag_sitemap.py"
         "export_item_attribution.py"
         "curated_membership.py"
     )
@@ -595,6 +701,34 @@ test_common_functions() {
     else
         log_fail "common.sh missing required functions"
     fi
+
+    # slack_mirror / slack_notify: mirror to SLACK_MIRROR_WEBHOOK (stubbed curl).
+    local stubdir
+    stubdir=$(mktemp -d)
+    cat > "$stubdir/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >> "$CURL_LOG"
+echo '{"ok":true}'
+STUB
+    chmod +x "$stubdir/curl"
+
+    run_test "slack_notify mirrors to SLACK_MIRROR_WEBHOOK without a bot token" \
+        "rm -f '$stubdir/log'; env -u SLACK_BOT_TOKEN -u SLACK_TOKEN PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' SLACK_MIRROR_WEBHOOK=https://hooks.example/mirror \
+         bash -c 'source \"$common_sh\" && slack_notify \"line1\\nline2\"' && grep -q '^https://hooks.example/mirror\$' '$stubdir/log' && grep -q 'line1' '$stubdir/log' && ! grep -q 'chat.postMessage' '$stubdir/log'"
+
+    run_test "slack_notify posts to both primary and mirror when both are set" \
+        "rm -f '$stubdir/log'; env PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' SLACK_BOT_TOKEN=xoxb-test SLACK_MIRROR_WEBHOOK=https://hooks.example/mirror \
+         bash -c 'source \"$common_sh\" && slack_notify hello' && grep -q '^https://hooks.example/mirror\$' '$stubdir/log' && grep -q 'chat.postMessage' '$stubdir/log'"
+
+    run_test "slack_notify does not call the mirror when SLACK_MIRROR_WEBHOOK is unset" \
+        "rm -f '$stubdir/log'; env -u SLACK_MIRROR_WEBHOOK PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' SLACK_BOT_TOKEN=xoxb-test \
+         bash -c 'source \"$common_sh\" && slack_notify hello' && grep -q 'chat.postMessage' '$stubdir/log' && ! grep -q 'hooks.example' '$stubdir/log'"
+
+    run_test "slack_mirror strips mentions but keeps links" \
+        "rm -f '$stubdir/log'; env PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' SLACK_MIRROR_WEBHOOK=https://hooks.example/mirror \
+         bash -c 'source \"$common_sh\" && slack_mirror \"<!here> <@U0ABC123> <!subteam^S0GRP123> <!subteam^S0GRP456|@ops> done <https://example.org|link>\"' && grep -q ': \\\"done <https://example.org|link>\\\"' '$stubdir/log' && ! grep -q -e '!here' -e 'U0ABC123' -e subteam '$stubdir/log'"
+
+    rm -rf "$stubdir"
 }
 
 # =============================================================================
@@ -872,11 +1006,12 @@ INSERT INTO ait VALUES (
 );
 SQL
 
-    # Export to temp output (override DPLA_DATA for test)
+    # Export to temp output. I3_HOME points at the temp dir too: common.sh sources
+    # $I3_HOME/.env, and the repo's .env would replace DPLA_DATA with the real data dir.
     local out_dir="$tmpdir/community-webs/originalRecords"
     mkdir -p "$out_dir"
 
-    if ! DPLA_DATA="$tmpdir" "$export_script" --db="$test_db" --skip-validate 2>/dev/null; then
+    if ! I3_HOME="$tmpdir" DPLA_DATA="$tmpdir" "$export_script" --db="$test_db" --skip-validate 2>/dev/null; then
         local exit_code=$?
         TESTS_RUN=$((TESTS_RUN + 1))
         log_fail "Community Webs export: command failed (exit $exit_code): DPLA_DATA=$tmpdir $export_script --db=$test_db --skip-validate"
@@ -913,6 +1048,25 @@ SQL
     else
         TESTS_RUN=$((TESTS_RUN + 1))
         log_fail "Community Webs ZIP missing community-webs.jsonl"
+    fi
+
+    # A re-export must replace the ZIP the harvester reads, not add a second one.
+    # ZIP names carry a per-second timestamp, so wait one second to get a new name.
+    local first_zip
+    first_zip=$(find "$out_dir" -maxdepth 1 -type f -name "*.zip" -exec basename {} \; | head -1)
+    sleep 1
+    TESTS_RUN=$((TESTS_RUN + 1))
+    if ! I3_HOME="$tmpdir" DPLA_DATA="$tmpdir" "$export_script" --db="$test_db" --skip-validate >/dev/null 2>&1; then
+        log_fail "Community Webs re-export: command failed"
+        return
+    fi
+    local top_zips top_zip
+    top_zips=$(find "$out_dir" -maxdepth 1 -type f -name "*.zip" | wc -l | tr -d ' ')
+    top_zip=$(find "$out_dir" -maxdepth 1 -type f -name "*.zip" -exec basename {} \; | head -1)
+    if [[ "$top_zips" -eq 1 && -n "$first_zip" && "$top_zip" != "$first_zip" ]]; then
+        log_pass "Community Webs re-export replaces the ZIP for harvest"
+    else
+        log_fail "Community Webs re-export: expected 1 new ZIP, found $top_zips (first: $first_zip, now: $top_zip)"
     fi
 }
 
@@ -976,6 +1130,35 @@ test_send_email_yes_flag() {
 # =============================================================================
 # Test: Tailscale exit node configuration (static inspection of ingest.sh)
 # =============================================================================
+
+test_format_recipients() {
+    echo ""
+    echo "=========================================="
+    echo "  Testing format_recipients"
+    echo "=========================================="
+
+    source "$SCRIPTS_DIR/common.sh" >/dev/null 2>&1
+
+    local raw="Sela Constan-Wahl<a@getty.edu>,Alyssa Loera<b@getty.edu>,Teresa Soleau<c@getty.edu>"
+    local want="Sela Constan-Wahl<a@getty.edu>, Alyssa Loera<b@getty.edu>, Teresa Soleau<c@getty.edu>"
+
+    assert_equals "$want" "$(format_recipients "$raw")" \
+        "format_recipients: adds a space after each comma"
+
+    # Must not double-space a list that is already formatted, or the fix would
+    # degrade every well-formed entry in i3.conf.
+    assert_equals "$want" "$(format_recipients "$want")" \
+        "format_recipients: idempotent on already-spaced input"
+
+    assert_equals "a@x.org, b@y.org" "$(format_recipients "a@x.org ,  b@y.org")" \
+        "format_recipients: collapses irregular spacing"
+
+    assert_equals "solo@x.org" "$(format_recipients "solo@x.org")" \
+        "format_recipients: leaves a single address untouched"
+
+    assert_equals "" "$(format_recipients "")" \
+        "format_recipients: empty input stays empty"
+}
 
 test_tailscale_exit_node() {
     echo ""
@@ -1063,6 +1246,43 @@ test_tailscale_exit_node() {
         log_pass "Tailscale: all tailscale set calls use sudo ($ts_set_with_sudo/$ts_set_total)"
     else
         log_fail "Tailscale: $((ts_set_total - ts_set_with_sudo)) of $ts_set_total tailscale set calls missing sudo"
+    fi
+
+    # Test 7: waits for the exit node in the peer list before setting it
+    # ("Running" can come before the netmap: "no node found in netmap")
+    TESTS_RUN=$((TESTS_RUN + 1))
+    local peer_line set_line
+    peer_line=$(grep -n "_ts_peer\" != \"yes\"" <<< "$content" | head -1 | cut -d: -f1)
+    set_line=$(grep -n 'sudo tailscale set --exit-node="\$TAILSCALE_EXIT_NODE"' <<< "$content" | head -1 | cut -d: -f1)
+    if [[ -n "$peer_line" && -n "$set_line" && "$peer_line" -lt "$set_line" ]]; then
+        log_pass "Tailscale: waits for the exit node in the peer list before setting it"
+    else
+        log_fail "Tailscale: no peer-list wait before setting the exit node (wait=$peer_line, set=$set_line)"
+    fi
+
+    # Test 8: the peer check finds the exit node in tailscale status JSON
+    TESTS_RUN=$((TESTS_RUN + 1))
+    local peer_py found missing
+    peer_py=$(grep -o "import json,sys; ip=sys.argv\[1\].*else '')" <<< "$content" | head -1)
+    found=$(printf '%s' '{"Peer":{"k1":{"TailscaleIPs":["100.1.1.1"]},"k2":{"TailscaleIPs":["100.82.233.38","fd7a::1"]}}}' \
+        | python3 -c "$peer_py" 100.82.233.38 2>/dev/null || true)
+    missing=$(printf '%s' '{"BackendState":"Running","Peer":null}' \
+        | python3 -c "$peer_py" 100.82.233.38 2>/dev/null || true)
+    if [[ -n "$peer_py" && "$found" == "yes" && -z "$missing" ]]; then
+        log_pass "Tailscale: peer check finds the exit node, and not in an empty peer list"
+    else
+        log_fail "Tailscale: peer check wrong (found='$found', missing='$missing')"
+    fi
+
+    # Partner email: the Emailer call must sit after the --skip-email guard
+    TESTS_RUN=$((TESTS_RUN + 1))
+    local guard_line emailer_line
+    guard_line=$(grep -n 'if .*"\$SKIP_EMAIL" = false' <<< "$content" | head -1 | cut -d: -f1)
+    emailer_line=$(grep -n 'run_entry dpla.ingestion3.utils.Emailer' <<< "$content" | head -1 | cut -d: -f1)
+    if [[ -n "$guard_line" && -n "$emailer_line" && "$guard_line" -lt "$emailer_line" ]]; then
+        log_pass "ingest.sh: Emailer runs only after the --skip-email guard"
+    else
+        log_fail "ingest.sh: Emailer call not behind the --skip-email guard (guard=$guard_line, emailer=$emailer_line)"
     fi
 }
 
@@ -1267,6 +1487,8 @@ main() {
     
     # Run tests
     test_common_sh
+    test_env_precedence
+    test_resolve_file_delivery_shell
     test_syntax
     test_python_syntax
     test_referenced_script_paths
@@ -1285,6 +1507,7 @@ main() {
         test_community_webs_export
         test_curated_membership_parser
         test_send_email_yes_flag
+        test_format_recipients
         test_tailscale_exit_node
         test_setsid_behavior
     fi
@@ -1292,6 +1515,18 @@ main() {
     # Run deterministic alias tests (safe in both quick/full mode).
     if [[ -f "$TEST_DIR/test-hub-alias-mock.sh" ]]; then
         run_test "Hub alias mock tests" "'$TEST_DIR/test-hub-alias-mock.sh'"
+    fi
+    if [[ -f "$TEST_DIR/test-delete-from-jsonl.py" ]]; then
+        run_test "delete-from-jsonl.py tests (#851)" "python3 '$TEST_DIR/test-delete-from-jsonl.py'"
+    fi
+    if [[ -f "$TEST_DIR/test-resolve-file-delivery.py" ]]; then
+        run_test "resolve_file_delivery.py tests" "python3 '$TEST_DIR/test-resolve-file-delivery.py'"
+    fi
+    if [[ -f "$TEST_DIR/test-prune-hub-data.sh" ]]; then
+        run_test "prune-hub-data.sh and run-dir S3 helper tests" "'$TEST_DIR/test-prune-hub-data.sh'"
+    fi
+    if [[ -f "$TEST_DIR/test-nara-gate.sh" ]]; then
+        run_test "NARA resume and zero-delete gate tests" "'$TEST_DIR/test-nara-gate.sh'"
     fi
     
     # Summary

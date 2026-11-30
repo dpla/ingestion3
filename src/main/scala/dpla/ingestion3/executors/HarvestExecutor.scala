@@ -4,6 +4,7 @@ import java.time.LocalDateTime
 import java.util.concurrent.TimeUnit
 import dpla.ingestion3.confs.i3Conf
 import dpla.ingestion3.dataStorage.OutputHelper
+import dpla.ingestion3.harvesters.SeedsFromPreviousHarvest
 import dpla.ingestion3.harvesters.Harvester
 import dpla.ingestion3.harvesters.file.NaraDeltaHarvester
 import dpla.ingestion3.harvesters.oai.{
@@ -57,6 +58,14 @@ trait HarvestExecutor {
     logger.info(s"Harvest type: $harvestType")
 
     val harvester = buildHarvester(spark, shortName, conf, harvestType)
+
+    // A harvester that seeds from the hub's previous harvest needs the output
+    // root to find it. That is a run parameter, not configuration, so it is
+    // handed over here rather than pinned in i3.conf.
+    harvester match {
+      case s: SeedsFromPreviousHarvest => s.dataRoot = dataOut
+      case _                           => ()
+    }
 
     // This start time is used for documentation and output file naming.
     val startDateTime = LocalDateTime.now
@@ -124,11 +133,20 @@ trait HarvestExecutor {
           )
         )
 
+        // File harvests record which delivery they read. ingest.sh copies it
+        // into the JSONL snapshot as _DELIVERY (write_delivery_marker in
+        // scripts/common.sh), which the next ingest checks to tell whether the
+        // newest delivery in the hub's bucket has already been published.
+        val sourceOpts: Map[String, String] =
+          if (harvestType == "file")
+            conf.harvest.endpoint.map(e => "Endpoint" -> e).toMap
+          else Map.empty
+
         val manifestOpts: Map[String, String] = Map(
           "Activity" -> "Harvest",
           "Provider" -> shortName,
           "Record count" -> recordCount.toString
-        )
+        ) ++ sourceOpts
 
         outputHelper.writeManifest(manifestOpts) match {
           case Success(s) => logger.info(s"Manifest written to $s.")

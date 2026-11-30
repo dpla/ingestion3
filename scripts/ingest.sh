@@ -28,7 +28,8 @@ setup_java "8g" || die "Failed to setup Java environment"
 slack_notify_resilient() {
     if ! slack_notify "$@"; then
         sleep 15
-        slack_notify "$@" || log_warn "Slack notify failed on retry (message: ${1:-})"
+        # The first attempt already mirrored; retry the primary post only.
+        SLACK_MIRROR_WEBHOOK="" slack_notify "$@" || log_warn "Slack notify failed on retry (message: ${1:-})"
     fi
 }
 
@@ -39,7 +40,12 @@ usage() {
     echo "  --skip-harvest          Skip harvest step (use existing harvest data)"
     echo "  --harvest-only          Only run harvest step"
     echo "  --mapping-only          Only run mapping step (implies --skip-harvest)"
-    echo "  --skip-s3-sync          Skip S3 sync step (pipeline stops at JSONL)"
+    echo "  --skip-s3-sync          Skip all S3 syncs (each step's output and the JSONL)"
+    echo "  --prune                 Before starting, delete this hub's old runs from the box"
+    echo "                          (scripts/prune-hub-data.sh: keeps the newest 2 per step)"
+    echo "  --skip-email            Skip the partner summary email"
+    echo "  --outputs-file <path>   Write this run's JSON-L and mapping dirs to <path>"
+    echo "                          (one per line) once JSON-L is done, for wrapper scripts"
     echo "  --resume-from <step>    Resume from a specific step, reusing existing outputs"
     echo "                          for all preceding steps. Valid steps: mapping,"
     echo "                          enrichment, jsonl. Implies --skip-harvest."
@@ -75,6 +81,9 @@ SKIP_HARVEST=false
 HARVEST_ONLY=false
 MAPPING_ONLY=false
 SKIP_S3_SYNC=false
+SKIP_EMAIL=false
+PRUNE=false
+OUTPUTS_FILE=""
 RESUME_FROM=""
 
 # Minimum free disk space (GB) required before starting each step.
@@ -100,6 +109,22 @@ while [[ $# -gt 0 ]]; do
         --skip-s3-sync)
             SKIP_S3_SYNC=true
             shift
+            ;;
+        --skip-email)
+            SKIP_EMAIL=true
+            shift
+            ;;
+        --prune)
+            PRUNE=true
+            shift
+            ;;
+        --outputs-file)
+            OUTPUTS_FILE="${2:-}"
+            if [[ -z "$OUTPUTS_FILE" ]]; then
+                log_error "--outputs-file requires a path"
+                usage
+            fi
+            shift 2
             ;;
         --resume-from)
             RESUME_FROM="${2:-}"
@@ -152,6 +177,7 @@ trap 'err=$?
      [ -n "${TAILSCALE_EXIT_NODE:-}" ] && sudo tailscale set --exit-node= 2>/dev/null || true
      [ -n "${TAILSCALE_EXIT_NODE:-}" ] && sudo systemctl stop tailscaled 2>/dev/null || true
      stop_heartbeat 2>/dev/null || true
+     [[ -n "${HARVEST_CONF:-}" && "${HARVEST_CONF}" != "${I3_CONF:-}" ]] && rm -f "$HARVEST_CONF"
      if [[ $err -ne 0 && -n "${INGEST_PROVIDER:-}" && "$TRAP_HANDLED" != "true" ]]; then
          slack_notify ":x: *$INGEST_PROVIDER ingest FAILED* (exit $err)"
          write_hub_status "$INGEST_PROVIDER" failed --error="Exit $err" || true
@@ -177,6 +203,36 @@ START_TIME=$(date +%s)
 
 cd "$I3_HOME"
 
+# Upload one finished step's output to S3, so prune-hub-data.sh can delete it
+# from the box later. Non-fatal: the JSONL sync in step 5 is what publishes,
+# and a step that didn't sync is synced by the next prune instead.
+sync_step_to_s3() {
+    local stage="$1" dir="$2"
+    [ "$SKIP_S3_SYNC" = true ] && return 0
+    log_info "Syncing $stage $(basename "$dir") to S3"
+    if sync_run_to_s3 "$PROVIDER" "$stage" "$dir"; then
+        log_info "Synced $stage to $(s3_stage_uri "$PROVIDER" "$stage")/$(basename "$dir")/"
+    else
+        log_warn "Couldn't sync $stage $(basename "$dir") to S3 (continuing)"
+        slack_notify_resilient ":warning: *$PROVIDER*: couldn't sync $stage \`$(basename "$dir")\` to S3 — continuing. It stays on the box until a prune syncs it."
+    fi
+}
+
+# Optional prune of this hub's old runs (3_launch_ingest.py adds --prune after
+# showing the dry run and asking). Non-fatal: the disk checks below still stop
+# the run if there isn't room.
+if [ "$PRUNE" = true ]; then
+    print_step "Pruning old $PROVIDER runs from the box..."
+    # --skip-s3-sync means nothing goes to S3, so the prune mustn't upload
+    # either: runs that aren't in S3 are kept.
+    _prune_args=()
+    [ "$SKIP_S3_SYNC" = true ] && _prune_args+=(--no-upload)
+    if ! "$SCRIPT_DIR/prune-hub-data.sh" "$PROVIDER" "${_prune_args[@]}"; then
+        log_warn "Prune didn't finish cleanly — some old runs were kept (see above). Continuing."
+        slack_notify_resilient ":warning: *$PROVIDER*: prune of old runs didn't finish cleanly — some were kept. See the ingest log. Continuing."
+    fi
+fi
+
 _triggered_by=""
 [[ -n "${GHA_ACTOR:-}" ]] && _triggered_by=" via GHA (triggered by $GHA_ACTOR)"
 
@@ -193,6 +249,44 @@ if [ "$SKIP_HARVEST" = false ] && [[ -z "$RESUME_FROM" ]]; then
     check_disk_space $DISK_MIN_GB
     write_hub_status "$PROVIDER" harvesting
     print_step "Step 1/5: Harvesting $PROVIDER..."
+
+    # File hubs: pick the newest delivery in the hub's bucket (i3.conf only
+    # names the bucket). Fails if there's nothing to harvest, or if an older
+    # delivery was already published.
+    _fd_rc=0
+    resolve_file_delivery "$PROVIDER" || _fd_rc=$?
+    case "$_fd_rc" in
+        0) ;;
+        2)
+            log_error "Nothing to harvest for $PROVIDER: $FILE_DELIVERY_REASON"
+            slack_notify ":x: *$PROVIDER ingest FAILED* — nothing to harvest: $FILE_DELIVERY_REASON"
+            write_hub_status "$PROVIDER" failed --error="Nothing to harvest: $FILE_DELIVERY_REASON"
+            TRAP_HANDLED=true
+            exit 1
+            ;;
+        3)
+            log_error "No new delivery for $PROVIDER: newest is $FILE_DELIVERY_URI, already published in JSONL snapshot $FILE_DELIVERY_LAST"
+            slack_notify ":x: *$PROVIDER ingest FAILED* — no new delivery. Newest in the bucket is \`$FILE_DELIVERY_URI\` (not this month), already published in JSONL snapshot \`$FILE_DELIVERY_LAST\`. To re-harvest it anyway, rerun with FILE_DELIVERY=$FILE_DELIVERY_URI."
+            write_hub_status "$PROVIDER" failed --error="No new delivery (newest already published)"
+            TRAP_HANDLED=true
+            exit 1
+            ;;
+        *)
+            log_error "Couldn't pick a delivery for $PROVIDER (exit $_fd_rc)"
+            slack_notify ":x: *$PROVIDER ingest FAILED* — couldn't pick a delivery to harvest (exit $_fd_rc). Check the ingest log."
+            write_hub_status "$PROVIDER" failed --error="Couldn't pick a delivery (exit $_fd_rc)"
+            TRAP_HANDLED=true
+            exit 1
+            ;;
+    esac
+    _delivery_note=""
+    if [[ "$FILE_DELIVERY_RESULT" == "ok" ]]; then
+        log_info "Harvesting delivery: $FILE_DELIVERY_URI"
+        _delivery_note=" from \`$FILE_DELIVERY_URI\`"
+        if [[ "$FILE_DELIVERY_CURRENT" == "no" ]]; then
+            slack_notify_resilient ":warning: *$PROVIDER*: newest delivery \`$FILE_DELIVERY_URI\` is from an earlier month but hasn't been published yet — harvesting it"
+        fi
+    fi
 
     HARVEST_LOG="$I3_HOME/logs/harvest-${PROVIDER}-$(date +%Y%m%d_%H%M%S).log"
     mkdir -p "$I3_HOME/logs"
@@ -221,6 +315,19 @@ Node keys rotate every ~180 days; see scripts/SCRIPTS.md for details."
         elif [ "$_ts_state" != "Running" ]; then
             die "Tailscale failed to connect within 30s (state: ${_ts_state:-unknown})"
         fi
+        # "Running" comes before the peer list has loaded; setting the exit node
+        # then fails with "no node found in netmap". Wait for it to appear.
+        _ts_peer=""
+        for _i in $(seq 1 30); do
+            _ts_peer=$(tailscale status --json 2>/dev/null \
+                | python3 -c "import json,sys; ip=sys.argv[1]; d=json.load(sys.stdin); print('yes' if any(ip in (p.get('TailscaleIPs') or []) for p in (d.get('Peer') or {}).values()) else '')" \
+                    "$TAILSCALE_EXIT_NODE" 2>/dev/null || true)
+            [ "$_ts_peer" = "yes" ] && break
+            sleep 1
+        done
+        if [ "$_ts_peer" != "yes" ]; then
+            die "Tailscale exit node $TAILSCALE_EXIT_NODE didn't appear in this box's peer list within 30s. Check it's online: tailscale status"
+        fi
         log_info "Setting Tailscale exit node $TAILSCALE_EXIT_NODE for $PROVIDER harvest"
         sudo tailscale set --exit-node="$TAILSCALE_EXIT_NODE" \
             || die "Failed to set Tailscale exit node — $PROVIDER endpoint requires whitelisted IP"
@@ -242,9 +349,10 @@ Node keys rotate every ~180 days; see scripts/SCRIPTS.md for details."
     SBT_OPTS="-Xmx15g"
     run_entry dpla.ingestion3.entries.ingest.HarvestEntry \
         --output="$DPLA_DATA" \
-        --conf="$I3_CONF" \
+        --conf="$HARVEST_CONF" \
         --name="$PROVIDER" \
         --sparkMaster="$SPARK_MASTER" 2>&1 | tee "$HARVEST_LOG"
+    if [[ "$HARVEST_CONF" != "$I3_CONF" ]]; then rm -f "$HARVEST_CONF"; fi
 
     if [ -n "$TAILSCALE_EXIT_NODE" ]; then
         log_info "Clearing Tailscale exit node and stopping tailscaled after $PROVIDER harvest"
@@ -263,8 +371,9 @@ Node keys rotate every ~180 days; see scripts/SCRIPTS.md for details."
         TRAP_HANDLED=true
         exit 1
     fi
+    sync_step_to_s3 harvest "$HARVEST_TS_DIR"
 
-    slack_notify_resilient ":white_check_mark: *$PROVIDER harvest complete* (${HARVEST_RECORD_COUNT} records) — starting mapping"
+    slack_notify_resilient ":white_check_mark: *$PROVIDER harvest complete* (${HARVEST_RECORD_COUNT} records${_delivery_note}) — starting mapping"
 else
     print_step "Skipping harvest (using existing data)..."
     HARVEST_TS_DIR=$(find_latest_data "$PROVIDER" harvest) \
@@ -316,6 +425,7 @@ else
         TRAP_HANDLED=true
         exit 1
     fi
+    sync_step_to_s3 mapping "$MAP_TS_DIR"
 
     if [ "$MAPPING_ONLY" = true ]; then
         write_hub_status "$PROVIDER" complete
@@ -372,6 +482,7 @@ else
         TRAP_HANDLED=true
         exit 1
     fi
+    sync_step_to_s3 enrichment "$ENRICH_TS_DIR"
 
     slack_notify_resilient ":white_check_mark: *$PROVIDER enrichment complete* (${ENRICH_RECORD_COUNT} records) — starting JSONL export"
 fi
@@ -393,6 +504,12 @@ stop_heartbeat
 JSONL_TS_DIR=$(find_latest_data "$PROVIDER" jsonl)
 JSONL_TS=$(basename "$JSONL_TS_DIR")
 log_info "JSONL export complete: $JSONL_TS"
+# File hubs: note which delivery this snapshot came from (synced with it).
+write_delivery_marker "$HARVEST_TS_DIR" "$JSONL_TS_DIR"
+# Written before the safety check so a wrapper can pair this run's outputs even when it blocks
+if [[ -n "$OUTPUTS_FILE" ]]; then
+    printf '%s\n%s\n' "$JSONL_TS_DIR" "$MAP_TS_DIR" > "$OUTPUTS_FILE"
+fi
 slack_notify_resilient ":white_check_mark: *$PROVIDER JSONL export complete* — starting S3 sync"
 
 # Read record count from JSONL manifest
@@ -481,12 +598,13 @@ fi
 # Send partner summary email only if safety check passed
 HUB_EMAIL=$(get_hub_email "$PROVIDER")
 EMAIL_NOTE=""
-if [ -n "$HUB_EMAIL" ]; then
+if [ -n "$HUB_EMAIL" ] && [ "$SKIP_EMAIL" = false ]; then
     SBT_OPTS="-Xmx4g"
     if run_entry dpla.ingestion3.utils.Emailer \
            "$MAP_TS_DIR" "$PROVIDER" "$I3_CONF"; then
-        EMAIL_NOTE="\nPartner email sent to $HUB_EMAIL"
-        log_info "Partner email sent to $HUB_EMAIL"
+        HUB_EMAIL_DISPLAY=$(format_recipients "$HUB_EMAIL")
+        EMAIL_NOTE="\nPartner email sent to $HUB_EMAIL_DISPLAY"
+        log_info "Partner email sent to $HUB_EMAIL_DISPLAY"
     else
         log_warn "Partner email failed (non-fatal)"
     fi

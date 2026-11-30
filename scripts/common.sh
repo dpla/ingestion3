@@ -245,13 +245,27 @@ init_paths() {
     I3_HOME="${I3_HOME:-$(get_i3_home)}"
     export I3_HOME
 
-    # Load .env when present so SLACK_WEBHOOK, JAVA_HOME, etc. are set for
+    # Load .env when present so SLACK_BOT_TOKEN, JAVA_HOME, etc. are set for
     # pipeline scripts and harvest-failure notifications.
+    #
+    # DPLA_DATA, I3_CONF and SPARK_MASTER set by the caller (non-empty) win
+    # over .env, so `DPLA_DATA=/x ./scripts/s3-sync.sh hub` and per-hub
+    # SPARK_MASTER from the orchestrator are honored. Everything else in .env
+    # (JAVA_HOME, tokens, ...) still applies as before.
+    local _caller_env="" _name
+    for _name in DPLA_DATA I3_CONF SPARK_MASTER; do
+        if [ -n "${!_name:-}" ]; then
+            _caller_env="${_caller_env}$(printf '%s=%q; ' "$_name" "${!_name}")"
+        fi
+    done
     if [ -f "${I3_HOME}/.env" ] && [ -r "${I3_HOME}/.env" ]; then
         set -a
         # shellcheck source=/dev/null
         source "${I3_HOME}/.env"
         set +a
+    fi
+    if [ -n "$_caller_env" ]; then
+        eval "$_caller_env"
     fi
 
     # DPLA_DATA: Where harvested/processed data is stored
@@ -289,16 +303,35 @@ init_paths() {
 # Slack Notifications
 # =============================================================================
 #
-# Send a Slack notification to #tech-alerts.
-# Reads SLACK_BOT_TOKEN and SLACK_CHANNEL from the environment (.env file).
-# Silently skips if SLACK_BOT_TOKEN is not configured.
+# Mirror a message to a second Slack workspace.
+# Reads SLACK_MIRROR_WEBHOOK (an Incoming Webhook URL) from the environment;
+# silently skips if it is not set. Best-effort: never fails the caller, so a
+# broken mirror cannot affect the primary notification or the pipeline.
+# @here / @channel / user and user-group mentions are stripped from the
+# mirrored copy: the IDs belong to the primary workspace, and the mirror must
+# never ping people.
 #
-# Usage: slack_notify "message text"
+# Usage: slack_mirror "message text"
 #
-slack_notify() {
-    # Interpret \n escape sequences so callers can use "\n" for line breaks.
-    local msg
-    msg=$(printf '%b' "$1")
+slack_mirror() {
+    local hook="${SLACK_MIRROR_WEBHOOK:-}"
+    [[ -z "$hook" ]] && return 0
+    local payload
+    payload=$(python3 -c "
+import json, re, sys
+text = re.sub(r'<(?:@|!(?!date\^))[^>]*>\s?', '', sys.argv[1])
+print(json.dumps({'text': text}))" "$1") || return 0
+    curl -s --connect-timeout 5 --max-time 10 \
+        -X POST "$hook" \
+        -H "Content-Type: application/json" \
+        -d "$payload" > /dev/null 2>&1 || true
+    return 0
+}
+
+# Post to the primary workspace (#tech-alerts) via chat.postMessage.
+# Returns 0 when skipped (no token) or on API success, 1 on failure.
+_slack_post_primary() {
+    local msg="$1"
     local token="${SLACK_BOT_TOKEN:-${SLACK_TOKEN:-}}"
     local channel="${SLACK_CHANNEL:-C02HEU2L3}"
     [[ -z "$token" ]] && return 0
@@ -313,6 +346,24 @@ slack_notify() {
         -d "$payload") || return 1
     python3 -c "import json,sys; d=json.loads(sys.argv[1]); sys.exit(0 if d.get('ok') else 1)" \
         "$response" 2>/dev/null
+}
+
+# Send a Slack notification to #tech-alerts.
+# Reads SLACK_BOT_TOKEN and SLACK_CHANNEL from the environment (.env file).
+# Silently skips if SLACK_BOT_TOKEN is not configured.
+# Then mirrors the same text via slack_mirror when SLACK_MIRROR_WEBHOOK is set.
+# The return status is the primary post's; the mirror never changes it.
+#
+# Usage: slack_notify "message text"
+#
+slack_notify() {
+    # Interpret \n escape sequences so callers can use "\n" for line breaks.
+    local msg
+    msg=$(printf '%b' "$1")
+    local rc=0
+    _slack_post_primary "$msg" || rc=$?
+    slack_mirror "$msg"
+    return "$rc"
 }
 
 # Start a background heartbeat that sends progress updates to Slack.
@@ -726,10 +777,176 @@ get_hub_email() {
     grep "^${hub}\.email" "$I3_CONF" 2>/dev/null | sed 's/.*= *"//' | sed 's/".*//' || echo ""
 }
 
+# Format a comma-separated recipient list for human display.
+#
+# i3.conf stores addresses exactly as typed, which is usually
+# "Name<addr>,Name<addr>" -- compact in a config file, but cramped in a Slack
+# notification, where each name after the first runs straight into the previous
+# address. This normalises the separator to ", " (and collapses any existing
+# spacing so it cannot double up).
+#
+# DISPLAY ONLY. Never feed this to a mail command -- senders use the raw
+# get_hub_email value.
+format_recipients() {
+    printf '%s' "${1:-}" | sed -E 's/[[:space:]]*,[[:space:]]*/, /g'
+}
+
 # Get harvest type from i3.conf
 get_harvest_type() {
     local hub="$1"
     grep "^${hub}\.harvest\.type" "$I3_CONF" 2>/dev/null | sed 's/.*= *"//' | sed 's/".*//' || echo "oai"
+}
+
+# Pick the delivery a file hub's harvest reads (newest dated delivery in the
+# bucket its i3.conf endpoint names). See
+# ingest_pipeline_python/helper_scripts/resolve_file_delivery.py for the rules.
+#
+# Usage: resolve_file_delivery <hub>
+# Sets:
+#   HARVEST_CONF            conf to pass to HarvestEntry (a temp copy pointing
+#                           at the delivery, or $I3_CONF when not applicable)
+#   FILE_DELIVERY_RESULT    ok | skip | published | none ('' for non-file hubs)
+#   FILE_DELIVERY_URI       delivery picked
+#   FILE_DELIVERY_CURRENT   yes | no: delivery is from the current month
+#   FILE_DELIVERY_LAST      newest published JSONL snapshot that already has it (when published)
+#   FILE_DELIVERY_REASON    why there's nothing to harvest (when none)
+# Returns 0 to harvest, 3 if the delivery was already published, 2 if there's
+# nothing to harvest, 1 on other errors.
+resolve_file_delivery() {
+    local hub="$1" py out tmp rc=0
+    HARVEST_CONF="$I3_CONF"
+    FILE_DELIVERY_RESULT="" FILE_DELIVERY_URI="" FILE_DELIVERY_CURRENT=""
+    FILE_DELIVERY_LAST="" FILE_DELIVERY_REASON=""
+
+    [[ "$(get_harvest_type "$hub")" == "file" ]] || return 0
+
+    py="$I3_HOME/venv/bin/python"
+    [[ -x "$py" ]] || py="python3"
+    tmp=$(mktemp "${TMPDIR:-/tmp}/i3-${hub}-conf.XXXXXX") || return 1
+
+    out=$("$py" "$I3_HOME/ingest_pipeline_python/helper_scripts/resolve_file_delivery.py" \
+        --hub "$hub" --conf "$I3_CONF" --out-conf "$tmp" \
+        --master-prefix "$(resolve_s3_prefix "$hub")") || rc=$?
+
+    FILE_DELIVERY_RESULT=$(printf '%s\n' "$out" | sed -n 's/^RESULT=//p')
+    FILE_DELIVERY_URI=$(printf '%s\n' "$out" | sed -n 's/^DELIVERY=//p')
+    FILE_DELIVERY_CURRENT=$(printf '%s\n' "$out" | sed -n 's/^CURRENT_MONTH=//p')
+    FILE_DELIVERY_LAST=$(printf '%s\n' "$out" | sed -n 's/^LAST_SNAPSHOT=//p')
+    FILE_DELIVERY_REASON=$(printf '%s\n' "$out" | sed -n 's/^REASON=//p')
+
+    if [[ $rc -eq 0 && "$FILE_DELIVERY_RESULT" == "ok" ]]; then
+        HARVEST_CONF="$tmp"
+    else
+        rm -f "$tmp"
+    fi
+    [[ $rc -eq 0 && -z "$FILE_DELIVERY_RESULT" ]] && rc=1
+    return $rc
+}
+
+# Record in a JSONL snapshot which file-hub delivery it was built from, as a
+# _DELIVERY file that syncs to S3 with the snapshot. The indexer reads each
+# hub's newest JSONL snapshot, so resolve_file_delivery checks _DELIVERY there
+# to tell whether the newest delivery has already been published.
+#
+# The delivery comes from the harvest manifest's "Endpoint:" line (written by
+# HarvestExecutor for file harvests), so remaps and --resume-from runs that
+# reuse a harvest record it too. Does nothing when the manifest has no
+# s3:// Endpoint (non-file hubs, local-path endpoints, older harvests).
+#
+# Usage: write_delivery_marker <harvest_ts_dir> <jsonl_ts_dir>
+write_delivery_marker() {
+    local harvest_dir="$1" jsonl_dir="$2" endpoint
+    [[ -f "$harvest_dir/_MANIFEST" && -d "$jsonl_dir" ]] || return 0
+    endpoint=$(sed -n 's/^Endpoint:[[:space:]]*//p' "$harvest_dir/_MANIFEST" | head -1)
+    endpoint="${endpoint%%[[:space:]]*}"
+    [[ "$endpoint" == s3://* ]] || return 0
+    printf '%s\n' "$endpoint" > "$jsonl_dir/_DELIVERY"
+}
+
+# =============================================================================
+# Run-dir S3 helpers (ingest.sh step syncs, prune-hub-data.sh)
+# =============================================================================
+# A run dir (e.g. harvest/20261101_120000-ohio-OriginalRecord.avro) counts as
+# in S3 once its _SUCCESS is there. sync_run_to_s3 uploads _SUCCESS last, so a
+# sync that's cut short never looks complete.
+
+# s3_stage_uri <hub> <stage> — s3://dpla-master-dataset/<s3 prefix>/<stage>
+s3_stage_uri() {
+    printf 's3://dpla-master-dataset/%s/%s' "$(resolve_s3_prefix "$1")" "$2"
+}
+
+# list_s3_stage_keys <hub> <stage> — every object under the step in S3, as
+# <run>/<path inside the run>, one per line. Returns 1 if S3 couldn't be
+# listed, so callers can tell "nothing there" (0, no output) from "don't know".
+list_s3_stage_keys() {
+    local hub="$1" stage="$2" out err rc=0
+    err=$(mktemp "${TMPDIR:-/tmp}/s3ls.XXXXXX")
+    out=$(aws s3 ls "$(s3_stage_uri "$hub" "$stage")/" --recursive 2>"$err") || rc=$?
+    # aws s3 ls exits 1 with no error text when the prefix doesn't exist yet
+    if [[ $rc -ne 0 && -s "$err" ]]; then
+        cat "$err" >&2
+        rm -f "$err"
+        return 1
+    fi
+    rm -f "$err"
+    printf '%s\n' "$out" | awk -v p="$(resolve_s3_prefix "$hub")/${stage}/" \
+        'index($NF, p) == 1 { k = substr($NF, length(p) + 1); if (k ~ /^[^\/]+\/./) print k }'
+}
+
+# list_s3_complete_runs <hub> <stage> — names of the run dirs that have a
+# _SUCCESS in S3, one per line. Returns 1 if S3 couldn't be listed.
+list_s3_complete_runs() {
+    local keys
+    keys=$(list_s3_stage_keys "$1" "$2") || return 1
+    printf '%s\n' "$keys" | sed -n 's|^\([^/]*\)/_SUCCESS$|\1|p'
+}
+
+# run_files_missing_in_s3 <local run dir> <S3 keys from list_s3_stage_keys> —
+# prints the run's local files that aren't in S3 (as <run>/<path>). Nothing
+# printed (and status 0) means every file is there. Returns 2 if the run dir
+# couldn't be read or compared, so callers never take that as "nothing missing".
+# Names are enough: S3 stores each object whole or not at all, so an
+# interrupted sync shows up as missing files, and a _SUCCESS in S3 alone
+# doesn't prove the rest made it (aws s3 sync doesn't upload it last).
+run_files_missing_in_s3() {
+    local dir="${1%/}" keys="$2" run files rc=0
+    run=$(basename "$dir")
+    files=$(cd "$dir" && find . -type f) || return 2
+    # grep exits 1 when it prints nothing (no missing files), 2 on error
+    printf '%s\n' "$files" | sed "s|^\./|${run}/|" \
+        | grep -vxF -f <(printf '%s\n' "$keys") || rc=$?
+    [[ $rc -le 1 ]] || return 2
+}
+
+# sync_run_to_s3 <hub> <stage> <local run dir> — upload one complete run dir,
+# _SUCCESS last. Any _SUCCESS already in S3 for the run is removed first, so a
+# repeat sync that's cut short leaves the run incomplete there too.
+sync_run_to_s3() {
+    local hub="$1" stage="$2" dir="${3%/}" dest
+    if [[ ! -f "$dir/_SUCCESS" ]]; then
+        log_warn "Not syncing $dir: it has no _SUCCESS (incomplete run)"
+        return 1
+    fi
+    dest="$(s3_stage_uri "$hub" "$stage")/$(basename "$dir")"
+    if aws s3 rm "$dest/_SUCCESS" --only-show-errors \
+        && aws s3 sync "$dir/" "$dest/" --exclude "_SUCCESS" --only-show-errors \
+        && aws s3 cp "$dir/_SUCCESS" "$dest/_SUCCESS" --only-show-errors; then
+        record_data_history "$hub" SYNCED "$dir -> $dest/"
+    else
+        record_data_history "$hub" "SYNC FAILED" "$dir -> $dest/"
+        return 1
+    fi
+}
+
+# record_data_history <hub> <action> <detail> — append one line to
+# $I3_HOME/logs/data-history/<hub>.log: a permanent record of every run synced
+# to S3 or deleted from the box (the ingest log is overwritten each launch).
+# Tab-separated: UTC time, hub, action, detail. Never fails the caller.
+record_data_history() {
+    local hub="$1" action="$2" detail="$3" dir="${I3_HOME}/logs/data-history"
+    { mkdir -p "$dir" \
+        && printf '%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$hub" "$action" "$detail" \
+            >> "$dir/$hub.log"; } 2>/dev/null || true
 }
 
 # =============================================================================
