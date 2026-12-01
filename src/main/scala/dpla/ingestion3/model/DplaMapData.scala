@@ -33,7 +33,6 @@ case class OreAggregation(
     hasView: ZeroToMany[EdmWebResource] = Seq(),
     intermediateProvider: ZeroToOne[EdmAgent] = None,
     isShownAt: ExactlyOne[EdmWebResource],
-    `object`: ZeroToOne[EdmWebResource] = None, // full size image
     preview: ZeroToOne[EdmWebResource] = None, // thumbnail
     provider: ExactlyOne[EdmAgent],
     edmRights: ZeroToOne[URI] = None,

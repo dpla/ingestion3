@@ -21,9 +21,6 @@ object EnrichedRecordFixture {
       intermediateProvider = Some(
         EdmAgent(name = Some("The Intermediate Provider"))
       ),
-      `object` = Some(
-        EdmWebResource(uri = URI("https://example.org/record/123.html"))
-      ),
       preview = Some(
         EdmWebResource(uri = URI("https://example.org/thumbnail/123.jpg"))
       ),
@@ -68,9 +65,6 @@ object EnrichedRecordFixture {
       hasView = Seq(EdmWebResource(uri = URI("https://example.org/"))),
       intermediateProvider = Some(
         EdmAgent(name = Some("The Intermediate Provider"))
-      ),
-      `object` = Some(
-        EdmWebResource(uri = URI("https://example.org/record/123.html"))
       ),
       preview = Some(
         EdmWebResource(uri = URI("https://example.org/thumbnail/123.jpg"))
@@ -162,9 +156,6 @@ object EnrichedRecordFixture {
       hasView = Seq(EdmWebResource(uri = URI("https://example.org/"))),
       intermediateProvider = Some(
         EdmAgent(name = Some("The Intermediate Provider"))
-      ),
-      `object` = Some(
-        EdmWebResource(uri = URI("https://example.org/record/123.html"))
       ),
       preview = Some(
         EdmWebResource(uri = URI("https://example.org/thumbnail/123.jpg"))

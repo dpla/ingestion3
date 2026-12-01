@@ -65,28 +65,6 @@ class MapperTest extends AnyFlatSpec with BeforeAndAfter with IngestMessageTempl
     assert(result.uri.value === url)
   }
 
-  // validateObject bare-IP tests
-  it should "log a WARN and return None when object has a bare-IP URL" in {
-    msgCollector.deleteAll()
-    val url = "http://67.111.179.146/thumb/123"
-    val values = Seq(webResourceFor(url))
-    val expected = bareIpUrlMsg(id, "object", url, enforce = false)
-
-    val result = mapTest.validateObject(values, id, enforce = false)
-
-    assert(msgCollector.getAll.contains(expected))
-    assert(result === None)
-  }
-
-  it should "return the resource when object has a valid domain URL" in {
-    msgCollector.deleteAll()
-    val url = "https://digital.cjh.org/thumb/123"
-    val values = Seq(webResourceFor(url))
-    val result = mapTest.validateObject(values, id, enforce = false)
-    assert(result.isDefined)
-    assert(result.get.uri.value === url)
-  }
-
   // validatePreview bare-IP tests
   it should "log a WARN and return None when preview has a bare-IP URL" in {
     msgCollector.deleteAll()
