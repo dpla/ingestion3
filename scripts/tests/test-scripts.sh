@@ -735,12 +735,24 @@ STUB
 # Test: --output path convention (must be $DPLA_DATA, not $DPLA_DATA/$PROVIDER)
 # =============================================================================
 
-# A script's code without its comments: whole-line comments blanked (so line
-# numbers still match the file), and anything from a whitespace-preceded # to
-# the end of the line cut. Good enough for the pattern checks below; it would
-# also cut a " #" inside a quoted string.
+# A script's code without its comments, line for line (so line numbers still
+# match the file). A # opens a comment at the start of a line or after
+# whitespace, unless it sits inside quotes. Quoting is tracked within a line
+# only: a string or heredoc that spans lines is read as code.
 code_of() {
-    sed -e 's/^[[:space:]]*#.*$//' -e 's/[[:space:]]#.*$//' "$1"
+    awk -v sq="'" '{
+        out = ""; quote = ""; n = length($0)
+        for (i = 1; i <= n; i++) {
+            c = substr($0, i, 1)
+            if (c == "\\" && quote != sq) { out = out c substr($0, i + 1, 1); i++; continue }
+            if (quote == "") {
+                if (c == "#" && (i == 1 || substr($0, i - 1, 1) ~ /[ \t]/)) break
+                if (c == "\"" || c == sq) quote = c
+            } else if (c == quote) quote = ""
+            out = out c
+        }
+        print out
+    }' "$1"
 }
 
 test_output_path_convention() {
@@ -792,7 +804,7 @@ test_output_path_convention() {
     TESTS_RUN=$((TESTS_RUN + 1))
     if [[ -f "$ingest_sh" ]]; then
         local fail=0
-        if code_of "$ingest_sh" | grep -Eq -e "--output=[\"']?"'\$\{?HARVEST_DIR' 2>/dev/null; then
+        if code_of "$ingest_sh" | grep -Eq -e "--output=[\"']?"'\$?\{?HARVEST_DIR' 2>/dev/null; then
             log_fail "Output path: ingest.sh harvest uses --output=\$HARVEST_DIR (should be \$DPLA_DATA)"
             fail=1
         fi
