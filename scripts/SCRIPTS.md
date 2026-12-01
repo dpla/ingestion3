@@ -12,6 +12,7 @@ Scripts are grouped by purpose. Run from repo root (e.g. `./scripts/ingest.sh ma
 | **scripts/communication/** | Schedule, email, Slack | `schedule.sh`, `send-ingest-email.sh`, `notify-harvest-failure.sh`, `send-harvest-failure-email.py` |
 | **scripts/delete/** | Record removal | `delete-by-id.sh`, `delete-from-jsonl.sh`, `delete-from-jsonl.py` |
 | **scripts/harvest/** | Harvest helpers, NARA, Community Webs, SI, VA | `nara-ingest.sh`, `community-webs-export.sh`, `community-webs-ingest.sh`, `community-webs-validate-jsonl.py`, `fix-si.sh`, `harvest-va.sh` |
+| **scripts/mississippi/** | One-off Mississippi Primo enumeration and verification, run by hand; not part of the pipeline | `msharvest.py`, `msrefresh.py` |
 | **scripts/status/** | Status and sync checks | `ingest-status.sh`, `check-jsonl-sync.sh`, `monitor-pipeline.sh`, `monitor-remap.sh`, `hub-info.sh`, `s3-latest.sh`, `staged-report.sh`, `oai-harvest-watch.sh`, `watch-oai-harvest.py`, `watch-oai-harvest-pages.py` |
 
 ## Quick Reference
@@ -53,6 +54,8 @@ Scripts are grouped by purpose. Run from repo root (e.g. `./scripts/ingest.sh ma
 | `status/staged-report.sh` | Report hubs with JSONL staged in S3 for a month | `./scripts/status/staged-report.sh [month]` |
 | `status/oai-harvest-watch.sh` | Run OAI harvest and watch set-by-set progress + ETA | `./scripts/status/oai-harvest-watch.sh <hub>` |
 | `status/monitor-remap.sh` | Poll mapping/enrichment/jsonl stage outputs during manual remap | `./scripts/status/monitor-remap.sh <hub>` |
+| `mississippi/msharvest.py` | One-off: enumerate Mississippi's Primo collection by title-prefix buckets (builds a first seed from nothing) | `MS_PRIMO_API_KEY=… python3 scripts/mississippi/msharvest.py` |
+| `mississippi/msrefresh.py` | One-off: look up every id in `union-ids.txt` and compare the count with the live total | `MS_PRIMO_API_KEY=… python3 scripts/mississippi/msrefresh.py` |
 
 ## Environment Variables
 
@@ -754,6 +757,18 @@ Discovery problems are warnings, not failures, because discovery is additive:
 `<HUB> DISCOVERY GAP` (more than the window has passed since the last complete
 discovery run — it names the date range that was lost), `DISCOVERY INCOMPLETE`,
 `DISCOVERY FAILED`. **If you see one, the run cannot be treated as complete.**
+
+**The Mississippi one-off scripts.** `scripts/mississippi/msharvest.py` and
+`msrefresh.py` are run by hand; nothing calls them. Steps, outputs and resumability are in
+[scripts/mississippi/README.md](mississippi/README.md). Both read:
+
+| Variable | Purpose |
+|----------|---------|
+| `MS_PRIMO_API_KEY` | Required. Mississippi's Primo key (`mississippi.harvest.apiKey` in `i3.conf`). |
+| `MS_DIR` | Working directory for plans, checkpoints and output. Default `/home/ec2-user/mississippi-2026`. |
+
+Their offline tests are `scripts/tests/test-mississippi-scripts.py`, run by
+`test-scripts.sh`.
 
 **Getty is scheduled bi-monthly, not quarterly.** Until its weekly discovery is
 switched on, the in-harvest pass is the only one it gets, and a quarterly cadence
