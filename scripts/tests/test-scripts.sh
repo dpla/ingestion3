@@ -764,8 +764,9 @@ test_output_path_convention() {
         # same thing handed straight to the entry point as --output=.
         # Either spelling of the root ($DPLA_DATA, ${DPLA_DATA}) followed by
         # exactly $PROVIDER/$HUB or ${PROVIDER}/${HUB} -- not a longer name
-        # that merely starts with one.
-        local wrong_output='(OUTPUT=|--output=).*\$(DPLA_DATA|\{DPLA_DATA\})/\$(\{(PROVIDER|HUB)\}|(PROVIDER|HUB)([^A-Za-z0-9_]|$))'
+        # that merely starts with one. [^#]* keeps the match inside the value,
+        # so an inline comment naming the wrong form does not fail the check.
+        local wrong_output='(OUTPUT=|--output=)[^#]*\$(DPLA_DATA|\{DPLA_DATA\})/\$(\{(PROVIDER|HUB)\}|(PROVIDER|HUB)([^A-Za-z0-9_]|$))'
         if grep -v '^[[:space:]]*#' "$script_path" | grep -Eq "$wrong_output" 2>/dev/null; then
             log_fail "Output path: $script has OUTPUT=\$DPLA_DATA/\$PROVIDER (should be \$DPLA_DATA)"
             if [[ "$VERBOSE" == "true" ]]; then
@@ -781,7 +782,7 @@ test_output_path_convention() {
     TESTS_RUN=$((TESTS_RUN + 1))
     if [[ -f "$ingest_sh" ]]; then
         local fail=0
-        if grep -v '^[[:space:]]*#' "$ingest_sh" | grep -q '--output=.*\$HARVEST_DIR\|--output=.*HARVEST_DIR' 2>/dev/null; then
+        if grep -v '^[[:space:]]*#' "$ingest_sh" | grep -q -e '--output=[^#]*HARVEST_DIR' 2>/dev/null; then
             log_fail "Output path: ingest.sh harvest uses --output=\$HARVEST_DIR (should be \$DPLA_DATA)"
             fail=1
         fi
