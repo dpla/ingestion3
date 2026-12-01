@@ -6,7 +6,6 @@ import dpla.ingestion3.enrichments.normalizations.filters.{
   ExtentIdentificationList,
   FormatTypeValuesBlockList
 }
-import dpla.ingestion3.enrichments.TaggingUtils._
 import dpla.ingestion3.mappers.utils.{
   Document,
   JsonExtractor,
@@ -30,9 +29,9 @@ import org.json4s.JsonDSL._
   * WHAT DID NOT CARRY OVER:
   *
   *   - `dataProvider`. Classic had the contributing institution in `lds03`
-  *     ("Emery County (UT) Archives"). VE has no such field. What is mapped is
-  *     PROVISIONAL until MWDL says where the value now lives; see
-  *     [[dataProvider]].
+  *     ("Emery County (UT) Archives"). VE has no such field, and it is left
+  *     unmapped: EVERY RECORD FAILS MAPPING until MWDL says where the value
+  *     now lives. See [[dataProvider]].
   *   - `type`. Primo says only "other" for a quarter to a half of each source's
   *     records, and it is passed on as given. A type is not inferred from the
   *     file's media type, which says how an item was scanned, not what it is.
@@ -192,25 +191,22 @@ class MwdlMapping
   override def dplaUri(data: Document[JValue]): ZeroToOne[URI] =
     mintDplaItemUri(data)
 
-  /** PROVISIONAL. The name of the repository the record is served from, taken
-    * from the label on the record's own link: "Display resource from
-    * University of Nevada, Las Vegas Digital Collections".
+  /** Deliberately unmapped, so every record fails mapping for want of a
+    * required field until MWDL supplies the value.
     *
-    * This is coarser than what Classic gave. `lds03` named the contributing
-    * institution, so a record hosted by Southern Utah University for the Emery
-    * County Archives said "Emery County (UT) Archives"; this says "Southern
-    * Utah University Digital Collections". No VE field carries the old value:
-    * `publisher` is free text ("Digitized by: Emery County Archives") and is
-    * often someone else entirely. MWDL has to expose the institution before
-    * this can be right.
+    * Classic named the contributing institution in `lds03` ("Emery County (UT)
+    * Archives", "Brigham Young University-Idaho"). No VE field carries it. The
+    * nearest things are the label on the record's link ("Display resource from
+    * Southern Utah University Digital Collections"), which names only the
+    * hosting repository, and `publisher`, which is free text and often someone
+    * else. Publishing under either would present MWDL's partners under the
+    * wrong name, so nothing is published until MWDL exposes the institution.
+    *
+    * The Northwest Digital Heritage tag, which Classic's mapping set from this
+    * name (`applyNwdhTags`), has to come back with it.
     */
   override def dataProvider(data: Document[JValue]): ZeroToMany[EdmAgent] =
-    ownLinks(data)
-      .flatMap(link => extractStrings(link \ "displayLabel"))
-      .map(linkLabelPrefix.replaceFirstIn(_, "").trim)
-      .filter(_.nonEmpty)
-      .take(1)
-      .map(nameOnlyAgent)
+    Seq()
 
   /** The rightsstatements.org or Creative Commons URI a rights statement
     * gives, whether it is the whole value or sits inside the sentence ("In
@@ -275,11 +271,6 @@ class MwdlMapping
       data
     ))
 
-  override def tags(data: Document[JValue]): ZeroToMany[URI] =
-    dataProvider(data)
-      .flatMap(p => p.name)
-      .flatMap(_.applyNwdhTags)
-
   // Helper methods
   private def display(data: Document[JValue], field: String): Seq[String] =
     extractStrings(unwrap(data) \ "pnx" \ "display" \ field)
@@ -297,7 +288,6 @@ class MwdlMapping
     display(data, "rights").map(_.trim).filter(_.nonEmpty)
 
   private val languageCode = "[A-Za-z]{3}".r
-  private val linkLabelPrefix = "(?i)^display resource from\\s+".r
   private val trailingPunctuation = "[.,;:)\\]]+$".r
   private val reproductionNote = "(?i)electronic (reproduction|version)".r
   private val rightsUriInText =

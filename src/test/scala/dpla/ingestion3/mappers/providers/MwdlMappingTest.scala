@@ -295,15 +295,18 @@ class MwdlMappingTest extends AnyFlatSpec {
     )
   }
 
-  it should "name the repository the record is served from as the data provider" in {
+  // Deliberate: no VE field names the contributing institution, and the
+  // hosting repository's name is not published in its place.
+  it should "map no data provider" in {
+    assert(extractor.dataProvider(suu) === Seq())
+    assert(extractor.dataProvider(unlv) === Seq())
+  }
+
+  it should "fail every record for want of a data provider" in {
+    val mapped = new dpla.ingestion3.profiles.MwdlProfile()
+      .mapOreAggregation(compact(render(suu.get)))
     assert(
-      extractor.dataProvider(suu) ===
-        Seq("Southern Utah University Digital Collections").map(nameOnlyAgent)
-    )
-    assert(
-      extractor.dataProvider(unlv) === Seq(
-        "University of Nevada, Las Vegas Digital Collections"
-      ).map(nameOnlyAgent)
+      mapped.messages.exists(m => m.level == "error" && m.field == "dataProvider")
     )
   }
 
