@@ -279,6 +279,9 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     // ...and a fallback that says so blocks, where a plain mismatch does not.
     assert(afterFallbacks(Iterator(Unidentified("nameless row"), Gone)) === Looked(Unidentified("nameless row")))
     assert(selectRecord(Seq(doc("A"), nameless), "A", byBareNumber) === Retrieved(doc("A")))
+    // The record-id index is trusted for a row that names itself differently,
+    // not for one that does not name itself at all.
+    assert(selectRecord(Seq(nameless), "A", byRecordId).isInstanceOf[Unidentified])
   }
 
   it should "trust the record-id index even when the record reports another id" in {

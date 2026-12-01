@@ -36,6 +36,7 @@ CHARS      = list("abcdefghijklmnopqrstuvwxyz0123456789")
 THRESHOLD  = 450          # gateway refuses offset+limit > 500
 PAGE       = 100
 OFFSETS    = (0, 100, 200, 300, 400)   # deepest record reached = 500
+CEILING    = OFFSETS[-1] + PAGE         # rows one bucket can ever return
 WORKERS    = 6
 REST       = 0.4          # measured 8.8/s at 6 workers
 MAX_DEPTH  = 30   # 12 stranded 7,068 records in 10 nodes at 14-15 chars
@@ -82,15 +83,21 @@ def count(prefix):
     return None if d is None else d.get("info",{}).get("total")
 
 def fetch_page(prefix, offset):
-    """One page. An empty result is retried -- the endpoint returns 200 with
-    docs:[] intermittently, and trusting it silently truncates the bucket."""
+    """One page, as (docs, answered, total). An empty result is retried at any
+    offset -- the endpoint returns 200 with docs:[] intermittently, and trusting
+    it silently truncates the bucket. `answered` is False when no attempt got a
+    response at all; the caller must not treat that as the end of the bucket.
+    `total` is the bucket's size as the endpoint reports it now."""
+    answered, total = False, None
     for attempt in range(EMPTY_RETRY):
         d=call({"q":f"title,begins_with,{prefix}","limit":str(PAGE),"offset":str(offset)})
         if d is None: continue
+        answered=True
+        total=d.get("info",{}).get("total")
         docs=d.get("docs") or []
-        if docs or offset>0: return docs, d.get("info",{}).get("total")
+        if docs: return docs, True, total
         time.sleep(REST*4)
-    return [], None
+    return [], answered, total
 
 # ---------------------------------------------------------------- planning
 PROBED = D/"probed.json"
@@ -105,22 +112,32 @@ def plan():
     while a worker is still about to push children.
     """
     buckets, unsplittable, seen, fails = {}, [], set(), {}
+    # Every prefix queued or being probed, with its depth: the frontier. It is
+    # checkpointed with the rest, because a prefix is marked seen the moment it
+    # is expanded and its children exist only here until they are probed. A
+    # resume that queued just the unseen roots would never reach them.
+    pending = {c: 0 for c in CHARS}
     if PROBED.exists():
         st = json.loads(PROBED.read_text())
-        buckets = st.get("buckets", {}); seen = set(st.get("seen", []))
-        unsplittable = [tuple(x) for x in st.get("unsplittable", [])]
-        log(f"  resuming plan: {len(seen)} prefixes already probed, {len(buckets)} buckets")
+        if "pending" in st:
+            buckets = st.get("buckets", {}); seen = set(st.get("seen", []))
+            unsplittable = [tuple(x) for x in st.get("unsplittable", [])]
+            pending = {p: d for p, d in st["pending"]}
+            log(f"  resuming plan: {len(seen)} prefixes already probed, {len(buckets)} buckets, "
+                f"{len(pending)} still to probe")
+        else:
+            log("  !! checkpoint predates frontier tracking and cannot be resumed safely; planning from scratch")
 
     work = queue.Queue()
-    for c in CHARS:
-        if c not in seen: work.put((c, 0))
+    for p, d in pending.items(): work.put((p, d))
     lock = threading.Lock()
     inflight = [0]
     probes = [0]
 
     def save():
         PROBED.write_text(json.dumps({"buckets": buckets, "seen": sorted(seen),
-                                      "unsplittable": unsplittable}))
+                                      "unsplittable": unsplittable,
+                                      "pending": sorted(pending.items())}))
 
     def worker():
         while True:
@@ -163,6 +180,8 @@ def plan():
                     seen.add(prefix)
                     children = [(prefix + c, depth + 1) for c in CHARS] + \
                                [(prefix + " " + c, depth + 1) for c in CHARS]
+                pending.pop(prefix, None)
+                pending.update(children)      # a failed probe re-queues itself here
                 if probes[0] % 250 == 0:
                     save()
                     log(f"  planning: {probes[0]} probes, {len(buckets)} buckets, "
@@ -208,11 +227,17 @@ def harvest(buckets):
         while True:
             try: pre=work.get_nowait()
             except queue.Empty: return
-            got=[]
+            # Judged against the bucket's size NOW, when the endpoint gives
+            # it: the plan's count is from when the plan was made, and a bucket
+            # that has since lost a record would otherwise never be finished.
+            got=[]; expected=min(buckets[pre], CEILING)
             for off in OFFSETS:
-                docs,_=fetch_page(pre, off)
+                docs,answered,total=fetch_page(pre, off)
                 got.extend(docs)
-                if len(docs)<PAGE: break
+                if isinstance(total,int):
+                    if total>CEILING: log(f"  !! '{pre}' now holds {total}, above the {CEILING} one bucket can return")
+                    expected=min(total, CEILING)
+                if not answered or len(docs)<PAGE or len(got)>=expected: break
             with lock:
                 added=0
                 for doc in got:
@@ -220,8 +245,11 @@ def harvest(buckets):
                     if rid and rid not in seen:
                         seen.add(rid); out_fh.write(json.dumps(doc)+"\n"); added+=1
                 stats["b"]+=1; stats["rec"]+=added
-                if len(got) < min(buckets[pre], 500): stats["short"]+=1
-                done_fh.write(pre+"\n")
+                # Done only when every planned row came back. A short bucket
+                # keeps what it got and stays outstanding, so the next run
+                # reads it again instead of skipping the rows it missed.
+                if len(got) < expected: stats["short"]+=1
+                else: done_fh.write(pre+"\n")
                 if stats["b"] % 50 == 0:
                     out_fh.flush(); done_fh.flush()
                     log(f"  {stats['b']}/{len(todo)} buckets, {len(seen):,} distinct records")
@@ -232,9 +260,10 @@ def harvest(buckets):
 
 if __name__ == "__main__":
     t0=time.time()
-    universe=count("")  or 0
     live=call({"q":"any,contains,**","limit":"1","offset":"0"})
     universe=(live or {}).get("info",{}).get("total")
+    if not isinstance(universe,int):
+        sys.exit(log("Could not read the collection's size from the API; not starting.") or 1)
     log(f"START universe={universe}")
     notify(f":arrows_counterclockwise: Mississippi trie harvest started. Universe {universe:,}.")
     if PLAN.exists():

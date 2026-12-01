@@ -460,9 +460,22 @@ class PrimoRefreshHarvester(
     * family of live records.
     */
   private def lookup(forms: Seq[LookupForm], recordId: String): Looked =
-    retrying(forms.head, recordId) match {
-      case Gone    => afterFallbacks(forms.tail.iterator.map(form => retrying(form, recordId)))
+    asking(forms.head, recordId) match {
+      case Gone    => afterFallbacks(forms.tail.iterator.map(form => asking(form, recordId)))
       case outcome => Looked(outcome)
+    }
+
+  /** One form's answer, looking further before settling for a [[Mismatch]].
+    *
+    * A mismatch is a full page of other records, with the one asked for
+    * possibly behind it. One wider request usually settles it either way --
+    * the record is there, or the page is no longer full and it is not -- and
+    * it is only ever made for the rare id that needs it.
+    */
+  private def asking(form: LookupForm, recordId: String): LookupOutcome =
+    retrying(form, recordId) match {
+      case _: Mismatch if form.limit < WideLimit => retrying(form.copy(limit = WideLimit), recordId)
+      case outcome                               => outcome
     }
 
   /** One form, with retries -- but only of failures a retry can fix. A 403 is
@@ -672,6 +685,11 @@ object PrimoRefreshHarvester {
   val RetryBackoffSeconds = 15.0
   val TimeoutSeconds = 90L
   val LogEvery = 5000
+
+  /** Rows asked for when a keyword lookup's first page was full of other
+    * records: one page of the size every tenant seen so far accepts.
+    */
+  val WideLimit: Int = PrimoIdDiscovery.DefaultPageLimit
 
   /** Consecutive 403s that mean the route is gone rather than one bad query. */
   val RouteLostAfter = 3
@@ -885,8 +903,8 @@ object PrimoRefreshHarvester {
     * publishing, so a transient error cannot retire a live record.
     *
     * A [[Mismatch]] from a fallback does not block. It means a keyword search
-    * returned a full page of other records -- what one finds for a withdrawn
-    * id whose digits are common. The form proven on this tenant has already
+    * returned a full page of other records, even when asked for [[WideLimit]]
+    * of them -- what one finds for a withdrawn id whose digits are common. The form proven on this tenant has already
     * said the record is absent; holding the harvest for every such id would
     * fail it on each run, with nothing to retry.
     *
@@ -925,12 +943,14 @@ object PrimoRefreshHarvester {
     */
   def selectRecord(docs: Seq[JValue], recordId: String, form: LookupForm): LookupOutcome =
     docs.find(doc => PrimoIdDiscovery.recordIdOf(doc).contains(recordId)) match {
-      case Some(doc)                        => Retrieved(doc)
-      case None if docs.isEmpty             => Gone
-      case None if form.idIndex             => Retrieved(docs.head)
+      case Some(doc)            => Retrieved(doc)
+      case None if docs.isEmpty => Gone
+      // Before anything is taken on trust, the record-id index included: a
+      // row with no id would be written under the id asked for and counted.
       case None if docs.exists(PrimoIdDiscovery.recordIdOf(_).isEmpty) =>
         Unidentified(s"${form.describe} returned a row with no record id, which could be this record")
-      case None if docs.size < form.limit   => Gone
+      case None if form.idIndex           => Retrieved(docs.head)
+      case None if docs.size < form.limit => Gone
       case None =>
         val got = docs.flatMap(PrimoIdDiscovery.recordIdOf).take(3).mkString(", ")
         Mismatch(

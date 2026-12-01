@@ -24,8 +24,9 @@ KEY=os.environ.get("MS_PRIMO_API_KEY") or sys.exit("Set MS_PRIMO_API_KEY (missis
 API="https://api-na.hosted.exlibrisgroup.com/primo/v1/search"
 VIEW={"vid":"01USM_INST:MDL","tab":"MDL","scope":"MDL","lang":"eng"}
 WORKERS=6; REST=0.4; RETRIES=4
+ROWS=10   # rows per lookup: a keyword search on the number can match other records too
 
-D=Path("/home/ec2-user/mississippi-2026")
+D=Path(os.environ.get("MS_DIR","/home/ec2-user/mississippi-2026"))   # same override as msharvest.py
 SEED=D/"union-ids.txt"; OUT=D/"refresh.jsonl"; DONE=D/"refresh.done"
 DEAD=D/"refresh-dead.txt"; LOG=D/"refresh.log"
 
@@ -47,6 +48,10 @@ def notify(text):
             headers={"Authorization":"Bearer "+t,"Content-type":"application/json"}),timeout=20).read()
     except Exception: pass
 
+def num(n):
+    """A count for a message, or 'unknown' when the request for it failed."""
+    return f"{n:,}" if isinstance(n,int) else "unknown"
+
 def universe():
     p=dict(VIEW); p.update({"apikey":KEY,"q":"any,contains,**","limit":"1","offset":"0"})
     try:
@@ -55,32 +60,48 @@ def universe():
     except Exception: return None
 
 def lookup(rid):
-    """(doc, status) where status is ok | gone | error."""
+    """(doc, status) where status is ok | gone | error.
+
+    An empty result is asked for again: the endpoint returns 200 with docs:[]
+    intermittently, and believing the first one would mark a live id gone for
+    good. Only an id that comes back empty on every attempt is gone."""
     bare=rid[4:] if rid.startswith("alma") else rid
-    p=dict(VIEW); p.update({"apikey":KEY,"q":f"any,contains,{bare}","limit":"2","offset":"0"})
+    p=dict(VIEW); p.update({"apikey":KEY,"q":f"any,contains,{bare}","limit":str(ROWS),"offset":"0"})
     url=API+"?"+urllib.parse.urlencode(p)
+    empties=0; failed=False
     for a in range(RETRIES):
-        if a: time.sleep(REST*8*a)
+        # A short flat pause after an empty answer; the growing one is for errors.
+        if a: time.sleep(REST*8*a if failed else REST*4)
+        failed=False
         try:
             with urllib.request.urlopen(url,timeout=60) as r: body=r.read()
             time.sleep(REST)
             d=json.loads(body)
-            for doc in (d.get("docs") or []):
+            docs=d.get("docs") or []
+            for doc in docs:
                 got=(((doc.get("pnx") or {}).get("control") or {}).get("recordid") or [""])[0]
                 if got==rid: return doc,"ok"
-            return None,"gone"
+            # Fewer rows than asked for is every match, and this id is not one
+            # of them. A full page may have it further down: not settled.
+            if docs: return (None,"gone") if len(docs)<ROWS else (None,"error")
+            empties+=1
         except Exception:
-            pass
-    return None,"error"
+            failed=True
+    return (None,"gone") if empties==RETRIES else (None,"error")
 
 def main():
     uni=universe()
+    if not SEED.exists(): sys.exit(f"No seed at {SEED}: one id per line, e.g. the distinct recordids of harvest.jsonl")
     ids=[l.strip() for l in SEED.read_text().splitlines() if l.strip()]
     done=set(DONE.read_text().split()) if DONE.exists() else set()
+    # DONE holds every id settled by an earlier run, matched or gone. Only the
+    # matched ones are live records, so they alone count towards `resolved`.
+    gone_before=set(DEAD.read_text().split()) if DEAD.exists() else set()
+    matched_before=len(done-gone_before)
     todo=[i for i in ids if i not in done]
     log(f"seed={len(ids):,} done={len(done):,} todo={len(todo):,} universe={uni}")
     notify(f":mag: Mississippi per-id verification started: {len(todo):,} ids to resolve "
-           f"against a live universe of {uni:,}. This is the test of whether coverage is real.")
+           f"against a live universe of {num(uni)}. This is the test of whether coverage is real.")
     work=queue.Queue()
     for i in todo: work.put(i)
     st={"ok":0,"gone":0,"error":0}
@@ -104,15 +125,16 @@ def main():
     ts=[threading.Thread(target=w,daemon=True) for _ in range(WORKERS)]
     [t.start() for t in ts]; [t.join() for t in ts]
     of.close(); df.close(); xf.close()
-    resolved=st["ok"]+len(done)
+    resolved=st["ok"]+matched_before
     el=(time.time()-t0)/3600
     log(f"DONE resolved={st['ok']:,} gone={st['gone']:,} errors={st['error']} in {el:.1f}h")
     uni2=universe()
-    verdict=("COMPLETE" if uni2 and resolved>=uni2 else
-             f"DEFICIT {uni2-resolved:,}" if uni2 else "universe unknown")
-    log(f"VERDICT: resolved {resolved:,} vs universe {uni2:,} -> {verdict}")
+    verdict=("universe unknown, nothing to compare against" if not uni2 else
+             "COMPLETE" if resolved>=uni2 and not st["error"] else
+             f"DEFICIT {max(uni2-resolved,0):,}")
+    log(f"VERDICT: resolved {resolved:,} vs universe {num(uni2)} -> {verdict}")
     notify(f":checkered_flag: Mississippi verification done.\n"
            f"Resolved *{resolved:,}* live records; *{st['gone']:,}* seed ids no longer exist; "
-           f"{st['error']} errors.\nLive universe {uni2:,} -> *{verdict}*")
+           f"{st['error']} errors.\nLive universe {num(uni2)} -> *{verdict}*")
 
 if __name__=="__main__": main()

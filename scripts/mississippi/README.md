@@ -56,5 +56,25 @@ Both read the API key from the environment; it is not in the source.
 
 ```bash
 export MS_PRIMO_API_KEY=...   # mississippi.harvest.apiKey in i3.conf
+export MS_DIR=/home/ec2-user/mississippi-2026   # working directory; this is the default
+
+# 1. Enumerate. Writes plan.json, harvest.jsonl and done.txt under $MS_DIR.
 python3 scripts/mississippi/msharvest.py
+
+# 2. Build the seed: every distinct record id the enumeration found.
+grep -o '"recordid": *\[ *"[^"]*"' "$MS_DIR/harvest.jsonl" | grep -o 'alma[0-9]*' | sort -u > "$MS_DIR/union-ids.txt"
+
+# 3. Resolve every id. Reads union-ids.txt; writes refresh.jsonl, refresh.done
+#    and refresh-dead.txt.
+python3 scripts/mississippi/msrefresh.py
 ```
+
+Both can be stopped and started again. `msharvest.py` checkpoints the prefixes
+it has still to probe, and leaves a bucket outstanding until every row planned
+for it has come back; `msrefresh.py` skips ids an earlier run settled and
+counts only the matched ones as resolved.
+
+Before re-running `msrefresh.py` over files from September 2026, delete
+`refresh-dead.txt` and remove its ids from `refresh.done`. That run marked an
+id gone on its first empty answer; the script now asks again, and those ids
+deserve the second look.
