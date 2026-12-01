@@ -1527,6 +1527,9 @@ main() {
     if [[ -f "$TEST_DIR/test-resolve-file-delivery.py" ]]; then
         run_test "resolve_file_delivery.py tests" "python3 '$TEST_DIR/test-resolve-file-delivery.py'"
     fi
+    if [[ -f "$TEST_DIR/test-mississippi-scripts.py" ]]; then
+        run_test "Mississippi harvest/refresh script tests" "python3 '$TEST_DIR/test-mississippi-scripts.py'"
+    fi
     if [[ -f "$TEST_DIR/test-prune-hub-data.sh" ]]; then
         run_test "prune-hub-data.sh and run-dir S3 helper tests" "'$TEST_DIR/test-prune-hub-data.sh'"
     fi
