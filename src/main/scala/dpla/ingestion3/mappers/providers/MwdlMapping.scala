@@ -38,10 +38,12 @@ import org.json4s.JsonDSL._
   *   - The IIIF manifest (`lln02`). The records give none, and none is
   *     constructed.
   *
-  * WHAT MOVED: Classic's own fields for the rights URI (`lds13`), extent
-  * (`lds05`), place (`lds08`) and period (`lds09`) are gone, but their values
-  * still arrive, inside `rights`, `format` and `coverage`. See [[edmRights]],
-  * [[extent]], [[place]] and [[temporal]].
+  *   - Place (`lds08`) and period (`lds09`). VE merges them into one `coverage`
+  *     field and they are left unmapped, pending MWDL.
+  *
+  * WHAT MOVED: Classic's own fields for the rights URI (`lds13`) and extent
+  * (`lds05`) are gone, but their values still arrive, inside `rights` and
+  * `format`. See [[edmRights]] and [[extent]].
   */
 class MwdlMapping
     extends JsonMapping
@@ -146,18 +148,12 @@ class MwdlMapping
       .distinct
       .map(nameOnlyConcept)
 
-  /** `coverage` is dc:coverage: places and periods in one field, plus, for BYU,
-    * a note that the item is an electronic reproduction. Classic had places
-    * alone in `lds08`.
-    *
-    * A value that opens with a digit is a period ("1960s (1960 - 1969)",
-    * "1933-1942") and goes to [[temporal]]; anything else is a place.
-    */
-  override def place(data: Document[JValue]): Seq[DplaPlace] =
-    coverage(data).filterNot(isPeriod).map(nameOnlyPlace)
-
-  override def temporal(data: Document[JValue]): ZeroToMany[EdmTimeSpan] =
-    coverage(data).filter(isPeriod).map(stringOnlyTimeSpan)
+  // place and temporal are deliberately unmapped. Classic gave them apart, in
+  // `lds08` and `lds09`. VE gives one `coverage` field holding both, plus, for
+  // BYU, a note that the item is an electronic reproduction, and nothing in
+  // the record says which value is which: "Provo (Utah)" and "McDonald Era
+  // 1945-1949" sit side by side. Rather than guess, neither is mapped until
+  // MWDL exposes them separately again.
 
   // publisher is deliberately unmapped, as it was for Classic. `display.publisher`
   // is almost always the holding repository under one of several spellings
@@ -289,17 +285,8 @@ class MwdlMapping
 
   private val languageCode = "[A-Za-z]{3}".r
   private val trailingPunctuation = "[.,;:)\\]]+$".r
-  private val reproductionNote = "(?i)electronic (reproduction|version)".r
   private val rightsUriInText =
     """https?://(?:www\.)?(?:rightsstatements\.org|creativecommons\.org)/[^\s"<>]+""".r
-
-  private def coverage(data: Document[JValue]): Seq[String] =
-    display(data, "coverage")
-      .flatMap(_.splitAtDelimiter(";"))
-      .filterNot(reproductionNote.matches)
-
-  private def isPeriod(value: String): Boolean =
-    value.headOption.exists(_.isDigit)
 
   def agent: EdmAgent = EdmAgent(
     name = Some("Mountain West Digital Library"),

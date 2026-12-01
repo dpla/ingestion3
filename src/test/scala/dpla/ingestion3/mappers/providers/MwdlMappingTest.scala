@@ -194,29 +194,15 @@ class MwdlMappingTest extends AnyFlatSpec {
     )
   }
 
-  it should "map coverage that names a place to place" in {
-    assert(extractor.place(unlv) === Seq("Death Valley").map(nameOnlyPlace))
-    assert(
-      extractor.place(utah) === Seq(
-        "Emigration Canyon (Utah)",
-        "Salt Lake County (Utah)"
-      ).map(nameOnlyPlace)
-    )
+  // Deliberate: coverage mixes places and periods and does not say which is
+  // which, so neither is guessed.
+  it should "map neither place nor temporal from coverage" in {
+    assert(extractor.place(utah) === Seq())
     assert(extractor.temporal(utah) === Seq())
-  }
-
-  it should "map coverage that opens with a digit to temporal, and drop reproduction notes" in {
-    val record = withDisplay(
-      "coverage",
-      "1960s (1960 - 1969)",
-      "Las Vegas",
-      "Electronic reproduction;"
-    )
-    assert(extractor.place(record) === Seq("Las Vegas").map(nameOnlyPlace))
-    assert(
-      extractor.temporal(record) ===
-        Seq("1960s (1960 - 1969)").map(stringOnlyTimeSpan)
-    )
+    val mixed =
+      withDisplay("coverage", "1960s (1960 - 1969)", "Las Vegas", "McDonald Era 1945-1949")
+    assert(extractor.place(mixed) === Seq())
+    assert(extractor.temporal(mixed) === Seq())
   }
 
   it should "not map the publisher, which is the repository or a credit line" in {
