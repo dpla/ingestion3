@@ -46,7 +46,7 @@ jobs:
       # substituted before the shell parses the line, so anything quote-breaking in
       # it executes. Carried as environment variables and quoted at use instead.
       HUB: ${{ inputs.hub || 'all' }}
-      INSTANCE_ID: ${{ vars.INGEST_INSTANCE_ID }}
+      INSTANCE_ID: ${{ secrets.INGEST_INSTANCE_ID }}
     steps:
       - name: Validate inputs
         run: |
@@ -62,15 +62,15 @@ jobs:
               exit 1 ;;
           esac
           if [ -z "$INSTANCE_ID" ]; then
-            echo "Refusing to run: repository variable INGEST_INSTANCE_ID is not set" >&2
+            echo "Refusing to run: repository secret INGEST_INSTANCE_ID is not set" >&2
             exit 1
           fi
-          echo "hub=$HUB instance=$INSTANCE_ID"
+          echo "hub=$HUB"
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
-          role-to-assume: ${{ secrets.AWS_OIDC_ROLE_ARN }}
+          role-to-assume: arn:aws:iam::283408157088:role/github-actions-ingestion3
           aws-region: us-east-1
 
       - name: Send discovery command to the ingest box
