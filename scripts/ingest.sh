@@ -333,13 +333,37 @@ Node keys rotate every ~180 days; see scripts/SCRIPTS.md for details."
             || die "Failed to set Tailscale exit node — $PROVIDER endpoint requires whitelisted IP"
     fi
 
+    # Hubs harvested by id read their seed from this box's disk: the previous
+    # harvest, plus ids banked by discovery. Bring back from S3 whatever a
+    # replaced box has lost -- banked ids always, and the previous harvest only
+    # if no complete one is here. The harvester makes its own discovery pass
+    # before it reads the seed, so nothing else needs running first.
+    if is_id_seeded_hub "$PROVIDER"; then
+        restore_discovery_ids "$PROVIDER" \
+            || log_warn "Could not restore banked ids for $PROVIDER from S3; using what is on this box"
+        restore_seed_harvest "$PROVIDER" \
+            || log_warn "No previous $PROVIDER harvest to seed from; the harvest will stop unless $PROVIDER.harvest.seed is set"
+    fi
+
     SBT_OPTS="-Xmx15g"
+    HARVEST_RC=0
     run_entry dpla.ingestion3.entries.ingest.HarvestEntry \
         --output="$DPLA_DATA" \
         --conf="$HARVEST_CONF" \
         --name="$PROVIDER" \
-        --sparkMaster="$SPARK_MASTER" 2>&1 | tee "$HARVEST_LOG"
+        --sparkMaster="$SPARK_MASTER" 2>&1 | tee "$HARVEST_LOG" || HARVEST_RC=$?
     if [[ "$HARVEST_CONF" != "$I3_CONF" ]]; then rm -f "$HARVEST_CONF"; fi
+
+    # The harvest's own discovery pass may have banked ids, and it banks them
+    # before the lookups that can still fail. Keep S3's copy current whether or
+    # not the harvest went on to succeed: ids left only on this box are lost
+    # with it.
+    if [ "$SKIP_S3_SYNC" != true ] && is_id_seeded_hub "$PROVIDER"; then
+        upload_discovery_ids "$PROVIDER" \
+            || log_warn "Couldn't sync $PROVIDER discovery ids to S3 (continuing)"
+    fi
+    # Leave as the failed harvest would have, for the EXIT trap to report.
+    if [[ $HARVEST_RC -ne 0 ]]; then exit "$HARVEST_RC"; fi
 
     if [ -n "$TAILSCALE_EXIT_NODE" ]; then
         log_info "Clearing Tailscale exit node and stopping tailscaled after $PROVIDER harvest"

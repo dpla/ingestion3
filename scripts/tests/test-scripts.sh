@@ -313,6 +313,7 @@ test_syntax() {
         "batch-ingest.sh"
         "enrich.sh"
         "harvest.sh"
+        "discover.sh"
         "ingest.sh"
         "jsonl.sh"
         "mapping.sh"
@@ -396,6 +397,7 @@ test_common_sourcing() {
         "batch-ingest.sh"
         "enrich.sh"
         "harvest.sh"
+        "discover.sh"
         "ingest.sh"
         "jsonl.sh"
         "mapping.sh"
@@ -609,6 +611,7 @@ test_no_hardcoded_paths() {
         "batch-ingest.sh"
         "enrich.sh"
         "harvest.sh"
+        "discover.sh"
         "ingest.sh"
         "jsonl.sh"
         "mapping.sh"
@@ -732,6 +735,26 @@ STUB
 # Test: --output path convention (must be $DPLA_DATA, not $DPLA_DATA/$PROVIDER)
 # =============================================================================
 
+# A script's code without its comments, line for line (so line numbers still
+# match the file). A # opens a comment at the start of a line or after
+# whitespace, unless it sits inside quotes. Quoting is tracked within a line
+# only: a string or heredoc that spans lines is read as code.
+code_of() {
+    awk -v sq="'" '{
+        out = ""; quote = ""; n = length($0)
+        for (i = 1; i <= n; i++) {
+            c = substr($0, i, 1)
+            if (c == "\\" && quote != sq) { out = out c substr($0, i + 1, 1); i++; continue }
+            if (quote == "") {
+                if (c == "#" && (i == 1 || substr($0, i - 1, 1) ~ /[ \t]/)) break
+                if (c == "\"" || c == sq) quote = c
+            } else if (c == quote) quote = ""
+            out = out c
+        }
+        print out
+    }' "$1"
+}
+
 test_output_path_convention() {
     echo ""
     echo "=========================================="
@@ -743,6 +766,7 @@ test_output_path_convention() {
         "mapping.sh"
         "enrich.sh"
         "harvest.sh"
+        "discover.sh"
         "remap.sh"
         "jsonl.sh"
     )
@@ -756,11 +780,19 @@ test_output_path_convention() {
             continue
         fi
         
-        # Check for the WRONG pattern: OUTPUT="$DPLA_DATA/$PROVIDER"
-        if grep -v '^[[:space:]]*#' "$script_path" | grep -q 'OUTPUT=.*\$DPLA_DATA/\$PROVIDER' 2>/dev/null; then
+        # Check for the WRONG pattern: OUTPUT="$DPLA_DATA/$PROVIDER", or the
+        # same thing handed straight to the entry point as --output=.
+        # Either spelling of the root ($DPLA_DATA, ${DPLA_DATA}) followed by
+        # exactly $PROVIDER/$HUB or ${PROVIDER}/${HUB} -- not a longer name
+        # that merely starts with one. The root must open the value (after an
+        # optional quote), so a later assignment on the same line that names
+        # the wrong form does not fail the check; code_of keeps comments out.
+        local quote="[\"']?"
+        local wrong_output='(OUTPUT[A-Z_]*=|--output=)'"$quote"'\$(DPLA_DATA|\{DPLA_DATA\})/\$(\{(PROVIDER|HUB)\}|(PROVIDER|HUB)([^A-Za-z0-9_]|$))'
+        if code_of "$script_path" | grep -Eq "$wrong_output" 2>/dev/null; then
             log_fail "Output path: $script has OUTPUT=\$DPLA_DATA/\$PROVIDER (should be \$DPLA_DATA)"
             if [[ "$VERBOSE" == "true" ]]; then
-                grep -n 'OUTPUT=.*\$DPLA_DATA/\$PROVIDER' "$script_path" | head -3 | sed 's/^/  /'
+                code_of "$script_path" | grep -En "$wrong_output" | head -3 | sed 's/^/  /'
             fi
         else
             log_pass "Output path: $script uses correct convention"
@@ -772,11 +804,11 @@ test_output_path_convention() {
     TESTS_RUN=$((TESTS_RUN + 1))
     if [[ -f "$ingest_sh" ]]; then
         local fail=0
-        if grep -v '^[[:space:]]*#' "$ingest_sh" | grep -q '--output=.*\$HARVEST_DIR\|--output=.*HARVEST_DIR' 2>/dev/null; then
+        if code_of "$ingest_sh" | grep -Eq -e "--output=[\"']?"'\$?\{?HARVEST_DIR' 2>/dev/null; then
             log_fail "Output path: ingest.sh harvest uses --output=\$HARVEST_DIR (should be \$DPLA_DATA)"
             fail=1
         fi
-        if grep -v '^[[:space:]]*#' "$ingest_sh" | grep 'run_ingest_remap' | grep -q '\$PROVIDER_DATA' 2>/dev/null; then
+        if code_of "$ingest_sh" | grep 'run_ingest_remap' | grep -q '\$PROVIDER_DATA' 2>/dev/null; then
             log_fail "Output path: ingest.sh remap passes \$PROVIDER_DATA as output (should be \$DPLA_DATA)"
             fail=1
         fi
@@ -845,6 +877,7 @@ test_scripts_use_run_entry() {
         "mapping.sh"
         "enrich.sh"
         "harvest.sh"
+        "discover.sh"
         "jsonl.sh"
     )
     
@@ -892,6 +925,7 @@ test_referenced_script_paths() {
         "common.sh"
         "ingest.sh"
         "harvest.sh"
+        "discover.sh"
         "remap.sh"
         "mapping.sh"
         "enrich.sh"
@@ -1516,8 +1550,14 @@ main() {
     if [[ -f "$TEST_DIR/test-resolve-file-delivery.py" ]]; then
         run_test "resolve_file_delivery.py tests" "python3 '$TEST_DIR/test-resolve-file-delivery.py'"
     fi
+    if [[ -f "$TEST_DIR/test-mississippi-scripts.py" ]]; then
+        run_test "Mississippi harvest/refresh script tests" "python3 '$TEST_DIR/test-mississippi-scripts.py'"
+    fi
     if [[ -f "$TEST_DIR/test-prune-hub-data.sh" ]]; then
         run_test "prune-hub-data.sh and run-dir S3 helper tests" "'$TEST_DIR/test-prune-hub-data.sh'"
+    fi
+    if [[ -f "$TEST_DIR/test-id-seed-restore.sh" ]]; then
+        run_test "id-seeded hub seed restore tests" "'$TEST_DIR/test-id-seed-restore.sh'"
     fi
     if [[ -f "$TEST_DIR/test-nara-gate.sh" ]]; then
         run_test "NARA resume and zero-delete gate tests" "'$TEST_DIR/test-nara-gate.sh'"

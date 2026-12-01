@@ -66,7 +66,7 @@ class FlProfile extends JsonProfile {
 
 /** J. Paul Getty Trust.
   *
-  * Harvested by [[dpla.ingestion3.harvesters.api.GettyRefreshHarvester]], which
+  * Harvested by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]], which
   * looks up known record ids one at a time. The offset-paging
   * [[dpla.ingestion3.harvesters.api.GettyHarvester]] is retained but NOT wired
   * up: Primo caps any single query at offset<=1999, so it returns ~2,000 of
@@ -76,7 +76,7 @@ class FlProfile extends JsonProfile {
 class GettyProfile extends JsonProfile {
   type Mapping = GettyMapping
 
-  override def getHarvester: Class[_ <: Harvester] = classOf[GettyRefreshHarvester]
+  override def getHarvester: Class[_ <: Harvester] = classOf[PrimoRefreshHarvester]
   override def getMapping = new GettyMapping
 }
 
@@ -231,13 +231,19 @@ class MiProfile extends XmlProfile {
   override def getMapping = new MichiganMapping
 }
 
-/** Mississippi Hub
+/** Mississippi Hub.
+  *
+  * Harvested by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]]. The
+  * offset-paging [[dpla.ingestion3.harvesters.api.MississippiHarvester]] is
+  * retained but NOT wired up: the hub's API key is served on Primo's guest
+  * tier, which refuses `offset + limit > 500`, so it stops after ~500 of
+  * ~138,800 records without failing.
   */
 class MississippiProfile extends JsonProfile {
   type Mapping = MississippiMapping
 
   override def getHarvester: Class[_ <: Harvester] =
-    classOf[MississippiHarvester]
+    classOf[PrimoRefreshHarvester]
   override def getMapping = new MississippiMapping
 }
 
