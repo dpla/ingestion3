@@ -735,6 +735,14 @@ STUB
 # Test: --output path convention (must be $DPLA_DATA, not $DPLA_DATA/$PROVIDER)
 # =============================================================================
 
+# A script's code without its comments: whole-line comments blanked (so line
+# numbers still match the file), and anything from a whitespace-preceded # to
+# the end of the line cut. Good enough for the pattern checks below; it would
+# also cut a " #" inside a quoted string.
+code_of() {
+    sed -e 's/^[[:space:]]*#.*$//' -e 's/[[:space:]]#.*$//' "$1"
+}
+
 test_output_path_convention() {
     echo ""
     echo "=========================================="
@@ -765,14 +773,14 @@ test_output_path_convention() {
         # Either spelling of the root ($DPLA_DATA, ${DPLA_DATA}) followed by
         # exactly $PROVIDER/$HUB or ${PROVIDER}/${HUB} -- not a longer name
         # that merely starts with one. The root must open the value (after an
-        # optional quote), so a comment or a later assignment on the same line
-        # that names the wrong form does not fail the check.
+        # optional quote), so a later assignment on the same line that names
+        # the wrong form does not fail the check; code_of keeps comments out.
         local quote="[\"']?"
         local wrong_output='(OUTPUT[A-Z_]*=|--output=)'"$quote"'\$(DPLA_DATA|\{DPLA_DATA\})/\$(\{(PROVIDER|HUB)\}|(PROVIDER|HUB)([^A-Za-z0-9_]|$))'
-        if grep -v '^[[:space:]]*#' "$script_path" | grep -Eq "$wrong_output" 2>/dev/null; then
+        if code_of "$script_path" | grep -Eq "$wrong_output" 2>/dev/null; then
             log_fail "Output path: $script has OUTPUT=\$DPLA_DATA/\$PROVIDER (should be \$DPLA_DATA)"
             if [[ "$VERBOSE" == "true" ]]; then
-                grep -En "$wrong_output" "$script_path" | head -3 | sed 's/^/  /'
+                code_of "$script_path" | grep -En "$wrong_output" | head -3 | sed 's/^/  /'
             fi
         else
             log_pass "Output path: $script uses correct convention"
@@ -784,11 +792,11 @@ test_output_path_convention() {
     TESTS_RUN=$((TESTS_RUN + 1))
     if [[ -f "$ingest_sh" ]]; then
         local fail=0
-        if grep -v '^[[:space:]]*#' "$ingest_sh" | grep -Eq -e "--output=[\"']?"'\$\{?HARVEST_DIR' 2>/dev/null; then
+        if code_of "$ingest_sh" | grep -Eq -e "--output=[\"']?"'\$\{?HARVEST_DIR' 2>/dev/null; then
             log_fail "Output path: ingest.sh harvest uses --output=\$HARVEST_DIR (should be \$DPLA_DATA)"
             fail=1
         fi
-        if grep -v '^[[:space:]]*#' "$ingest_sh" | grep 'run_ingest_remap' | grep -q '\$PROVIDER_DATA' 2>/dev/null; then
+        if code_of "$ingest_sh" | grep 'run_ingest_remap' | grep -q '\$PROVIDER_DATA' 2>/dev/null; then
             log_fail "Output path: ingest.sh remap passes \$PROVIDER_DATA as output (should be \$DPLA_DATA)"
             fail=1
         fi
