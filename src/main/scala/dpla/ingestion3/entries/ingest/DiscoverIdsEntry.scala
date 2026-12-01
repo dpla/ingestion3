@@ -44,11 +44,19 @@ object DiscoverIdsEntry extends ConfUtils {
     // doing so by hand is nearly always a mistake.
     val tolerateDisabled = cmdArgs.getIfEnabled
 
-    val hubs =
-      if (requested.equalsIgnoreCase(AllHubs)) enabledHubs(confFile)
-      else Seq(requested)
+    // A hub whose flag is neither on nor off is not run, and is not skipped
+    // quietly either: it fails the run, because the scheduler reads only the
+    // exit status and a hub left out over a typo would otherwise stay green
+    // while its records aged out of the window.
+    val named = !requested.equalsIgnoreCase(AllHubs)
+    val selection =
+      if (named) HubSelection(Seq(requested), Seq.empty) else selectHubs(confFile)
+    val hubs = selection.enabled
+    val misconfigured = selection.misconfigured.map { case (hub, problem) =>
+      s"$hub: harvest.discovery.enabled $problem. Discovery did NOT run for it; fix the value in $confFile."
+    }
 
-    if (hubs.isEmpty) {
+    if (hubs.isEmpty && misconfigured.isEmpty) {
       logger.warn(
         s"No hubs have harvest.discovery.enabled = true in $confFile. Nothing to do."
       )
@@ -60,12 +68,11 @@ object DiscoverIdsEntry extends ConfUtils {
     // Strictness belongs to "the operator named this hub", not to "the list came
     // back with one entry in it" -- an `all` run that resolves to a single hub is
     // still an `all` run.
-    val named = !requested.equalsIgnoreCase(AllHubs)
     val outcomes = hubs.map(hub =>
       hub -> runOne(hub, confFile, dataRoot, explicit = named && !tolerateDisabled)
     )
 
-    val failures = outcomes.collect {
+    val failures = misconfigured ++ outcomes.collect {
       case (hub, Failure(e))                        => s"$hub: ${messageOf(e)}"
       case (hub, Success(Some(r))) if !r.complete   => s"$hub: ${r.shortfalls.mkString("; ")}"
     }
@@ -97,7 +104,13 @@ object DiscoverIdsEntry extends ConfUtils {
   ): Try[Option[DiscoveryResult]] = Try {
     val providerConf: i3Conf = new Ingestion3Conf(confFile, Some(hub)).load()
 
-    if (!isEnabled(providerConf.harvest.discovery.enabled)) {
+    val flag = providerConf.harvest.discovery.enabled
+    flag.filterNot(isRecognised).foreach { value =>
+      throw new RuntimeException(
+        s"$hub has harvest.discovery.enabled = '$value', which is neither on nor off. Fix the value in i3.conf."
+      )
+    }
+    if (!isEnabled(flag)) {
       // Naming a disabled hub is almost always a mistake worth surfacing;
       // skipping it inside an `all` run is routine.
       if (explicit)
@@ -112,44 +125,44 @@ object DiscoverIdsEntry extends ConfUtils {
     }
   }
 
-  /** Top-level hub keys with `harvest.discovery.enabled = true`.
+  /** The hubs an `all` run covers.
+    *
+    * @param enabled       hubs with `harvest.discovery.enabled` on, sorted
+    * @param misconfigured hubs whose flag is set to something that is neither
+    *                      on nor off, or cannot be read, each with what is
+    *                      wrong. Never run, and never silently skipped.
+    */
+  private[ingest] case class HubSelection(enabled: Seq[String], misconfigured: Seq[(String, String)])
+
+  /** Reads every top-level hub's `harvest.discovery.enabled`.
     *
     * Read from the parsed and resolved conf -- the same reading
     * [[dpla.ingestion3.confs.Ingestion3Conf]] gives a named hub -- and not by
     * pattern-matching the file text, so a hub cannot be missed because of
-    * formatting or because its flag is a substitution. A value that is
-    * neither on nor off leaves the hub out, and says so: an `all` run must not
-    * skip a hub over a typo without a word.
+    * formatting or because its flag is a substitution. An absent flag or a
+    * plain off is simply not enabled.
     */
-  private[ingest] def enabledHubs(confFile: String): Seq[String] = {
+  private[ingest] def selectHubs(confFile: String): HubSelection = {
     ConfigFactory.invalidateCaches()
     val contents = getConfigContents(confFile).getOrElse(
       throw new RuntimeException(s"Unable to load configuration file at $confFile")
     )
     val config = ConfigFactory.parseString(contents).resolve()
-    config
-      .root()
-      .keySet()
-      .asScala
-      .toSeq
-      .sorted
-      .filter { hub =>
-        val path = s"$hub.harvest.discovery.enabled"
-        Try(if (config.hasPath(path)) Some(config.getString(path)) else None) match {
-          case Success(raw) =>
-            raw.filterNot(isRecognised).foreach { value =>
-              logger.warn(
-                s"$hub: harvest.discovery.enabled is '$value', which is neither on nor off. " +
-                  s"Discovery is NOT running for $hub; fix the value in $confFile."
-              )
-            }
-            isEnabled(raw)
-          case Failure(e) =>
-            logger.warn(s"$hub: harvest.discovery.enabled could not be read (${messageOf(e)}); treated as off")
-            false
-        }
+    val flags = config.root().keySet().asScala.toSeq.sorted.map { hub =>
+      val path = s"$hub.harvest.discovery.enabled"
+      hub -> Try(if (config.hasPath(path)) Some(config.getString(path)) else None)
+    }
+    HubSelection(
+      enabled = flags.collect { case (hub, Success(raw)) if isEnabled(raw) => hub },
+      misconfigured = flags.collect {
+        case (hub, Success(Some(value))) if !isRecognised(value) => hub -> s"is '$value', which is neither on nor off"
+        case (hub, Failure(e))                                   => hub -> s"could not be read (${messageOf(e)})"
       }
+    )
   }
+
+  /** Top-level hub keys with `harvest.discovery.enabled = true`. */
+  private[ingest] def enabledHubs(confFile: String): Seq[String] = selectHubs(confFile).enabled
 
   /** HOCON permits `true`, `"true"`, `yes` and `on`; treat anything else as off
     * so a typo disables a hub loudly rather than enabling it silently.

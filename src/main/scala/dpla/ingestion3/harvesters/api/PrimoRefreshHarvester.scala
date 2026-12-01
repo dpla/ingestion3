@@ -120,12 +120,25 @@ class PrimoRefreshHarvester(
   // from harvest has to come through here. It cannot simply be called twice --
   // close() flushes first, and flushing an already-closed writer throws -- hence
   // the guard.
+  //
+  // The writer is also NOT thread-safe, so every write and the close go
+  // through one monitor. Lookups are what take the time; writes are
+  // microseconds, so serialising them costs nothing. Closing under the same
+  // monitor means a write in progress finishes first and none starts after:
+  // a worker that outlives a cancelled run is refused, not handed a closed file.
+  private val writeLock = new Object
   private var writerClosed = false
-  private def closeWriterOnce(): Unit = synchronized {
+  private def closeWriterOnce(): Unit = writeLock.synchronized {
     if (!writerClosed) {
       writerClosed = true
       close()
     }
+  }
+
+  private def write(record: ApiRecord): Unit = writeLock.synchronized {
+    if (writerClosed)
+      throw new IllegalStateException(s"The harvest ended before ${record.id} could be written")
+    saveOutRecords(List(record))
   }
 
   def mimeType: GenericData.EnumSymbol = AVRO_MIME_JSON
@@ -251,11 +264,6 @@ class PrimoRefreshHarvester(
     val written = ConcurrentHashMap.newKeySet[String]()
     @volatile var routeLost: Option[String] = None
 
-    // The Avro writer inherited from LocalHarvester is NOT thread-safe, so every
-    // write goes through this monitor. Lookups are what take the time; writes are
-    // microseconds, so serialising them costs nothing.
-    val writeLock = new Object
-
     val work = new ConcurrentLinkedQueue[String]()
     ids.foreach(work.add)
 
@@ -277,9 +285,7 @@ class PrimoRefreshHarvester(
                 consecutiveForbidden.set(0)
                 val self = recordIdOf(doc).getOrElse(id)
                 if (written.add(self)) {
-                  writeLock.synchronized {
-                    saveOutRecords(List(ApiRecord(id, compact(render(doc)))))
-                  }
+                  write(ApiRecord(id, compact(render(doc))))
                   found.incrementAndGet()
                   if (viaFallback) byFallback.incrementAndGet()
                 } else {
@@ -837,6 +843,12 @@ object PrimoRefreshHarvester {
     */
   case class Mismatch(message: String) extends Unresolved
 
+  /** The request worked and a row it returned carries no record id, so it
+    * cannot be told whether that row is the record asked for. Asking again
+    * returns the same row.
+    */
+  case class Unidentified(message: String) extends Unresolved
+
   /** A record's final outcome, and whether a fallback form produced it. */
   case class Looked(outcome: LookupOutcome, viaFallback: Boolean = false)
 
@@ -904,8 +916,10 @@ object PrimoRefreshHarvester {
     * mention the id. There the record is taken only if its `recordid` is the
     * id that was asked for. What it means when none is depends on whether the
     * whole result was seen. Fewer rows than were asked for is every match
-    * there is, and the record is not among them: gone, as far as this form can
-    * tell. A full page may have more behind it, so the record may be beyond
+    * there is, and if each of them names itself as some other record, the one
+    * asked for is not among them: gone, as far as this form can tell. A row
+    * that carries no id at all proves nothing either way: it is
+    * [[Unidentified]], which blocks publishing. A full page may have more behind it, so the record may be beyond
     * the rows requested: that is a [[Mismatch]], and calling it gone could
     * drop a live record from every future seed.
     */
@@ -914,6 +928,8 @@ object PrimoRefreshHarvester {
       case Some(doc)                        => Retrieved(doc)
       case None if docs.isEmpty             => Gone
       case None if form.idIndex             => Retrieved(docs.head)
+      case None if docs.exists(PrimoIdDiscovery.recordIdOf(_).isEmpty) =>
+        Unidentified(s"${form.describe} returned a row with no record id, which could be this record")
       case None if docs.size < form.limit   => Gone
       case None =>
         val got = docs.flatMap(PrimoIdDiscovery.recordIdOf).take(3).mkString(", ")

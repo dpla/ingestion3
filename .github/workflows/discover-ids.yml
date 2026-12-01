@@ -102,16 +102,23 @@ jobs:
           set -euo pipefail
           cmd="$CMD_ID"
           # Poll the ORIGINAL command id. Firing fresh SSM commands to check on a
-          # run only queues them behind it. 200 polls is 50 minutes: past the
-          # 45-minute executionTimeout, inside the job's 60.
-          for _ in $(seq 1 200); do
+          # run only queues them behind it. The wait is bounded by the clock,
+          # not by a count of polls, so slow status calls cannot push it past
+          # the job's 60 minutes: 50 minutes is beyond the 45-minute
+          # executionTimeout and leaves the steps below time to report. Each
+          # call is itself capped, and the status exported is the last one
+          # observed.
+          deadline=$(( $(date +%s) + 3000 ))
+          while :; do
             status=$(aws ssm get-command-invocation \
+              --cli-connect-timeout 10 --cli-read-timeout 20 \
               --command-id "$cmd" \
               --instance-id "$INSTANCE_ID" \
               --query Status --output text 2>/dev/null || echo Pending)
             case "$status" in
               Success|Failed|Cancelled|TimedOut) break ;;
             esac
+            [ "$(date +%s)" -lt "$deadline" ] || break
             sleep 15
           done
           echo "status=$status" >> "$GITHUB_OUTPUT"
@@ -122,10 +129,13 @@ jobs:
         env:
           CMD_ID: ${{ steps.send.outputs.command_id }}
         run: |
+          # Output only. The run's result is the status the wait step settled
+          # on, reported once below; a second reading here could disagree with it.
           aws ssm get-command-invocation \
+            --cli-connect-timeout 10 --cli-read-timeout 30 \
             --command-id "$CMD_ID" \
             --instance-id "$INSTANCE_ID" \
-            --query "{Status:Status,Out:StandardOutputContent,Err:StandardErrorContent}" \
+            --query "{Out:StandardOutputContent,Err:StandardErrorContent}" \
             --output text || true
 
       - name: Fail the run when discovery did not complete

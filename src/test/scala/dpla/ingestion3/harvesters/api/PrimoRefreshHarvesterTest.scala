@@ -269,7 +269,16 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     // Fewer rows than asked for is the whole result. A withdrawn id whose
     // digits other records mention must not fail every harvest from then on.
     assert(selectRecord(Seq(doc("X"), doc("Y")), "A", byBareNumber) === Gone)
-    assert(selectRecord(Seq(parse("""{"pnx":{"control":{}}}""")), "A", byBareNumber) === Gone)
+  }
+
+  it should "not call it gone when a row carries no id at all" in {
+    // That row could be the record asked for: unresolved, never gone.
+    val nameless = parse("""{"pnx":{"control":{}}}""")
+    assert(selectRecord(Seq(nameless), "A", byBareNumber).isInstanceOf[Unidentified])
+    assert(selectRecord(Seq(doc("X"), nameless), "A", byBareNumber).isInstanceOf[Unidentified])
+    // ...and a fallback that says so blocks, where a plain mismatch does not.
+    assert(afterFallbacks(Iterator(Unidentified("nameless row"), Gone)) === Looked(Unidentified("nameless row")))
+    assert(selectRecord(Seq(doc("A"), nameless), "A", byBareNumber) === Retrieved(doc("A")))
   }
 
   it should "trust the record-id index even when the record reports another id" in {
@@ -477,7 +486,7 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     // Formatted as the message formats them: the separator is the JVM's locale's.
     assert(message.contains(Utils.formatNumber(101417L)))
     assert(message.contains(Utils.formatNumber(101478L)))
-    assert(message.contains("61"))
+    assert(message.contains(s"${Utils.formatNumber(61L)} short"))
   }
 
   "the tally tolerance" should "be tight enough to mean something" in {

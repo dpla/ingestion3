@@ -88,14 +88,21 @@ class DiscoverIdsEntryTest extends AnyFlatSpec with Matchers {
     finally Files.deleteIfExists(conf)
   }
 
-  it should "leave out a hub whose flag is a typo, without enabling it" in {
+  "selectHubs" should "report a hub whose flag is a typo, without enabling it" in {
     val conf = writeTempConf(
       """getty.harvest.discovery.enabled = true
         |mississippi.harvest.discovery.enabled = ture
+        |ohio.harvest.discovery.enabled = false
+        |texas.provider = "Texas"
         |""".stripMargin
     )
-    try DiscoverIdsEntry.enabledHubs(conf.toString) shouldBe Seq("getty")
-    finally Files.deleteIfExists(conf)
+    try {
+      val selection = DiscoverIdsEntry.selectHubs(conf.toString)
+      selection.enabled shouldBe Seq("getty")
+      // Only the typo: a plain off and an absent flag are not mistakes.
+      selection.misconfigured.map(_._1) shouldBe Seq("mississippi")
+      selection.misconfigured.head._2 should include("ture")
+    } finally Files.deleteIfExists(conf)
   }
 
   "isRecognised" should "tell a typo from a plain on or off" in {

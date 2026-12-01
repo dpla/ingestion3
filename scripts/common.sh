@@ -967,8 +967,21 @@ upload_discovery_ids() {
     local hub="$1" src="$DPLA_DATA/$1/discovery" dest
     [[ -d "$src" ]] || return 0
     dest="$(s3_stage_uri "$hub" discovery)"
-    aws s3 sync "$src/" "$dest/" --exclude "*" --include "*.ids" --only-show-errors || return 1
-    aws s3 sync "$src/" "$dest/" --exclude "*" --include "$DISCOVERY_MARKER" --only-show-errors
+    # Take the marker as it stands BEFORE the id files are chosen. A discovery
+    # run finishing mid-upload could otherwise have its marker sent without its
+    # ids; a marker copied first vouches only for ids already on disk, so S3
+    # can lag the box but never lead it.
+    local snap rc=0
+    snap="$(mktemp -d "${TMPDIR:-/tmp}/discovery-marker.XXXXXX")" || return 1
+    if [[ -f "$src/$DISCOVERY_MARKER" ]]; then
+        cp -p "$src/$DISCOVERY_MARKER" "$snap/" || rc=1
+    fi
+    [[ $rc -ne 0 ]] \
+        || aws s3 sync "$src/" "$dest/" --exclude "*" --include "*.ids" --only-show-errors || rc=1
+    [[ $rc -ne 0 ]] \
+        || aws s3 sync "$snap/" "$dest/" --exclude "*" --include "$DISCOVERY_MARKER" --only-show-errors || rc=1
+    rm -rf "$snap"
+    return "$rc"
 }
 
 # restore_seed_harvest <hub> — if the box holds no complete harvest for the hub,

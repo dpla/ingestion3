@@ -762,10 +762,14 @@ test_output_path_convention() {
         
         # Check for the WRONG pattern: OUTPUT="$DPLA_DATA/$PROVIDER", or the
         # same thing handed straight to the entry point as --output=.
-        if grep -v '^[[:space:]]*#' "$script_path" | grep -Eq '(OUTPUT=|--output=).*\$DPLA_DATA/\$\{?(PROVIDER|HUB)' 2>/dev/null; then
+        # Either spelling of the root ($DPLA_DATA, ${DPLA_DATA}) followed by
+        # exactly $PROVIDER/$HUB or ${PROVIDER}/${HUB} -- not a longer name
+        # that merely starts with one.
+        local wrong_output='(OUTPUT=|--output=).*\$(DPLA_DATA|\{DPLA_DATA\})/\$(\{(PROVIDER|HUB)\}|(PROVIDER|HUB)([^A-Za-z0-9_]|$))'
+        if grep -v '^[[:space:]]*#' "$script_path" | grep -Eq "$wrong_output" 2>/dev/null; then
             log_fail "Output path: $script has OUTPUT=\$DPLA_DATA/\$PROVIDER (should be \$DPLA_DATA)"
             if [[ "$VERBOSE" == "true" ]]; then
-                grep -n 'OUTPUT=.*\$DPLA_DATA/\$PROVIDER' "$script_path" | head -3 | sed 's/^/  /'
+                grep -En "$wrong_output" "$script_path" | head -3 | sed 's/^/  /'
             fi
         else
             log_pass "Output path: $script uses correct convention"
