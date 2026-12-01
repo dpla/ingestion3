@@ -1,6 +1,8 @@
 package dpla.ingestion3.mappers.providers
 
-import dpla.ingestion3.mappers.utils.Document
+import dpla.ingestion3.mappers.JsonMapper
+import dpla.ingestion3.mappers.utils.{Document, MappingNotice}
+import dpla.ingestion3.messages.IngestLogLevel
 import dpla.ingestion3.utils.FlatFileIO
 import dpla.ingestion3.model._
 import org.json4s.JsonAST.JValue
@@ -180,6 +182,51 @@ class MississippiMappingTest extends AnyFlatSpec with BeforeAndAfter {
     // The record's only URL is its thumbnail; the item's page number at
     // eGrove is not the number in the thumbnail or the OAI identifier.
     assert(extractor.isShownAt(egroveNoLink) === Seq())
+  }
+
+  it should "give notice of a dataProvider taken from the housed-at relation" in {
+    val expected = Seq(
+      MappingNotice(
+        "dataProvider",
+        "Derived from `Item housed at` relation",
+        "Mississippi Department of Archives and History."
+      )
+    )
+    // Its rights URI stands alone in the statement, so no edmRights notice.
+    assert(extractor.notices(cwrgm) === expected)
+  }
+
+  it should "give notice of an edmRights URI found inside a rights statement" in {
+    val expected = Seq(
+      MappingNotice(
+        "edmRights",
+        "Extracted URI from rights statement",
+        "http://rightsstatements.org/vocab/InC/1.0/"
+      )
+    )
+    assert(extractor.notices(egroveRightsLink) === expected)
+  }
+
+  it should "give no notice when values are read from their own fields" in {
+    assert(extractor.notices(json) === Seq())
+    assert(extractor.notices(cwrgmNoHousedStatement) === Seq())
+  }
+
+  it should "log its notices as mapping warnings" in {
+    val warnings = new JsonMapper()
+      .map(cwrgm, extractor)
+      .messages
+      .filter(_.level == IngestLogLevel.warn)
+      .map(m => (m.field, m.message, m.value))
+    assert(
+      warnings.contains(
+        (
+          "dataProvider",
+          "Derived from `Item housed at` relation",
+          "Mississippi Department of Archives and History."
+        )
+      )
+    )
   }
 
 }

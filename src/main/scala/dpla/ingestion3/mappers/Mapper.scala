@@ -56,6 +56,16 @@ trait Mapper[T, +E] extends IngestMessageTemplates {
     * @return
     *   Seq[URI] URIs
     */
+  /** Logs, as warnings, the values a mapping reports having derived rather
+    * than read from their usual field. See [[Mapping.notices]].
+    */
+  def logNotices(notices: Seq[MappingNotice], providerId: String)(implicit
+      collector: MessageCollector[IngestMessage]
+  ): Unit =
+    notices.foreach(n =>
+      collector.add(mappingNoticeMsg(providerId, n.field, n.message, n.value))
+    )
+
   def normalizeEdmRights(values: ZeroToMany[URI], providerId: String)(implicit
       collector: MessageCollector[IngestMessage]
   ): ZeroToMany[URI] = {
@@ -607,6 +617,8 @@ class XmlMapper extends Mapper[NodeSeq, XmlMapping] {
       case Failure(_) => s"Fatal error - Missing required ID $document"
     }
 
+    logNotices(mapping.notices(document), providerId)
+
     // Field validation
     val validatedDataProvider = validateDataProvider(
       mapping.dataProvider(document),
@@ -788,6 +800,8 @@ class JsonMapper extends Mapper[JValue, JsonMapping] {
       new MessageCollector[IngestMessage]
     val providerId = (mapping.sidecar(document) \\ "prehashId")
       .extractOrElse[String]("Unknown")
+
+    logNotices(mapping.notices(document), providerId)
 
     // Field validation
     val validatedDataProvider = validateDataProvider(
