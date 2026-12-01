@@ -10,6 +10,7 @@ Usage (from the repo root):
     python3 ingest_pipeline_python/3_launch_ingest.py bpl               # runs ingest.sh bpl
     python3 ingest_pipeline_python/3_launch_ingest.py ohio              # detects file hub, checks S3
     python3 ingest_pipeline_python/3_launch_ingest.py ohio --bucket dpla-hub-ohio
+    python3 ingest_pipeline_python/3_launch_ingest.py florida --delivery s3://dpla-hub-fl/SSDN-2026-Q4-submission.jsonl
     python3 ingest_pipeline_python/3_launch_ingest.py bpl --resume-from mapping
     python3 ingest_pipeline_python/3_launch_ingest.py bpl --skip-email  # no partner summary email
     python3 ingest_pipeline_python/3_launch_ingest.py bpl --no-prune    # don't offer to delete old runs
@@ -251,12 +252,27 @@ def list_deliveries(bucket: str) -> list[str]:
 
 
 # ── file-hub pre-flight ───────────────────────────────────────────────────────
-def file_hub_preflight(hub: str, bucket: str, non_interactive: bool = False) -> None:
+def file_hub_preflight(hub: str, bucket: str, non_interactive: bool = False,
+                       delivery: str = "") -> None:
     """Show S3 deliveries and the one the harvest will read; prompt to confirm.
 
-    Exits if the bucket has no dated delivery (the harvest would fail).
+    Exits if the bucket has no dated delivery (the harvest would fail), or if
+    a --delivery was given and isn't in S3.
     In non-interactive mode the confirmation prompt is skipped.
     """
+    if delivery:
+        print(f"\nChecking {delivery} …")
+        if not aws_s3_ls(delivery).strip():
+            sys.exit(f"  Not found in S3 (or not readable): {delivery}")
+        print(f"""
+The harvest will read the delivery you named:
+    {delivery}
+The search for the newest delivery and the already-published check are
+skipped (ingest.sh runs with FILE_DELIVERY set).
+""")
+        _confirm_launch(non_interactive)
+        return
+
     print(f"\nChecking s3://{bucket}/ for deliveries …")
     deliveries = list_deliveries(bucket)
     if not deliveries:
@@ -278,7 +294,32 @@ The harvest will read the newest delivery:
     {latest}
 No i3.conf edit needed. If that delivery is from an earlier month and was
 already published, the harvest fails rather than re-ingesting it.
+Deliveries without a date in their name aren't listed or picked; to harvest
+one, relaunch with --delivery s3://{bucket}/<name>.
 """)
+    _confirm_launch(non_interactive)
+
+
+def build_launch_command(hub: str, extra: str, gha_actor: str = "",
+                         delivery: str = "") -> str:
+    """The shell command SSM runs on EC2 to start ingest.sh in the background."""
+    # `env` is required: nohup execs its first argument, so a bare VAR=val
+    # prefix is treated as the command name and the launch silently fails.
+    env_vars = []
+    if gha_actor:
+        env_vars.append(f"GHA_ACTOR={shlex.quote(gha_actor)}")
+    if delivery:
+        env_vars.append(f"FILE_DELIVERY={shlex.quote(delivery)}")
+    env_prefix = f"env {' '.join(env_vars)} " if env_vars else ""
+    invocation = f"{env_prefix}bash {SCRIPTS_DIR}/ingest.sh {hub}{extra}"
+    return (
+        'sudo -u ec2-user bash -lc "'
+        f"nohup {invocation} > /home/ec2-user/data/{hub}-ingest.log 2>&1 </dev/null &"
+        '"'
+    )
+
+
+def _confirm_launch(non_interactive: bool) -> None:
     if non_interactive:
         print("Non-interactive: skipping confirmation prompt.")
         return
@@ -331,6 +372,13 @@ def main() -> None:
     parser.add_argument("hub", nargs="?", help="Hub name (e.g. bpl, ohio). Prompts if omitted.")
     parser.add_argument("--bucket", help="S3 bucket for file hubs (default: dpla-hub-<hub>).")
     parser.add_argument(
+        "--delivery", metavar="S3_URI",
+        help="File hubs: harvest this delivery (s3://bucket/path) instead of the newest "
+             "dated one, skipping the already-published check. Passes FILE_DELIVERY to "
+             "ingest.sh. Use for deliveries without a date in their name, or to "
+             "re-harvest a published one.",
+    )
+    parser.add_argument(
         "--resume-from",
         choices=VALID_RESUME_STEPS,
         help="Resume from a specific step instead of running the full pipeline.",
@@ -369,6 +417,17 @@ def main() -> None:
     if not HUB_RE.match(hub):
         sys.exit(f"Invalid hub name: {hub!r}")
 
+    delivery = (args.delivery or "").strip()
+    if delivery:
+        # Plain characters only: the value ends up inside a double-quoted
+        # `bash -lc "…"` on EC2.
+        if not re.match(r"s3://[a-z0-9.-]+/[A-Za-z0-9._/-]+$", delivery):
+            sys.exit(f"--delivery must be an s3://bucket/path URI (letters, digits, "
+                     f"'.', '_', '-', '/'), got: {delivery!r}")
+        if args.resume_from or args.mapping_only:
+            sys.exit("--delivery picks what to harvest, so it can't be combined with "
+                     "--resume-from or --mapping-only (neither runs the harvest).")
+
     # Check harvest type and run file-hub pre-flight if needed.
     print(f"Checking harvest type for {hub} …")
     harvest_type = get_harvest_type(hub)
@@ -391,9 +450,16 @@ def main() -> None:
         if ans not in ("y", "yes"):
             sys.exit("Aborted.")
 
+    if delivery and harvest_type != "file":
+        sys.exit(f"--delivery is only for file hubs; {hub} has harvest.type = "
+                 f"{harvest_type or '(not found)'}.")
+
     if harvest_type == "file":
         conf_endpoint, _ = lookup_hub_in_conf(hub)
         endpoint_is_local = bool(conf_endpoint) and not conf_endpoint.startswith("s3://")
+        if endpoint_is_local and delivery:
+            sys.exit(f"--delivery needs an s3:// endpoint, but {hub}'s is a local path "
+                     f"({conf_endpoint}); ingest.sh would ignore it.")
         if endpoint_is_local:
             print(f"  Endpoint is a local path ({conf_endpoint}) — skipping S3 preflight.")
         else:
@@ -402,7 +468,8 @@ def main() -> None:
             else:
                 s3_match = re.match(r"s3://([^/]+)", conf_endpoint or "")
                 bucket = s3_match.group(1) if s3_match else f"dpla-hub-{hub}"
-            file_hub_preflight(hub, bucket, non_interactive=args.non_interactive)
+            file_hub_preflight(hub, bucket, non_interactive=args.non_interactive,
+                               delivery=delivery)
 
     # Launch.
     flags = [args.harvest_only, args.mapping_only, bool(args.resume_from)]
@@ -422,16 +489,7 @@ def main() -> None:
     # a yes. CI launches (--non-interactive) never prune.
     if not args.non_interactive and not args.no_prune and prune_preview(hub):
         extra += " --prune"
-    gha_actor = os.environ.get("GHA_ACTOR", "")
-    # `env` is required: nohup execs its first argument, so a bare VAR=val
-    # prefix is treated as the command name and the launch silently fails.
-    env_prefix = f"env GHA_ACTOR={shlex.quote(gha_actor)} " if gha_actor else ""
-    invocation = f"{env_prefix}bash {SCRIPTS_DIR}/ingest.sh {hub}{extra}"
-    inner = (
-        'sudo -u ec2-user bash -lc "'
-        f"nohup {invocation} > /home/ec2-user/data/{hub}-ingest.log 2>&1 </dev/null &"
-        '"'
-    )
+    inner = build_launch_command(hub, extra, os.environ.get("GHA_ACTOR", ""), delivery)
     params = json.dumps({"commands": [inner]})
 
     result = subprocess.run(

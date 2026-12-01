@@ -263,7 +263,7 @@ EOF
 
     run_test "resolve_file_delivery: ok sets HARVEST_CONF to the resolved copy" \
         "$base STUB_OUT='RESULT=ok\nDELIVERY=s3://dpla-hub-ohio/2026-11-02/\nCURRENT_MONTH=no\n' \
-         bash -c 'source \"$common_sh\" && resolve_file_delivery ohio && [ \"\$HARVEST_CONF\" != \"\$I3_CONF\" ] && [ \"\$(cat \"\$HARVEST_CONF\")\" = resolved ] && [ \"\$FILE_DELIVERY_URI\" = s3://dpla-hub-ohio/2026-11-02/ ] && [ \"\$FILE_DELIVERY_CURRENT\" = no ] && rm -f \"\$HARVEST_CONF\"'"
+         bash -c 'source \"$common_sh\" && resolve_file_delivery ohio && [ \"\$HARVEST_CONF\" != \"\$I3_CONF\" ] && [[ \"\$HARVEST_CONF\" == *.conf ]] && [ \"\$(cat \"\$HARVEST_CONF\")\" = resolved ] && [ \"\$FILE_DELIVERY_URI\" = s3://dpla-hub-ohio/2026-11-02/ ] && [ \"\$FILE_DELIVERY_CURRENT\" = no ] && rm -f \"\$HARVEST_CONF\"'"
 
     run_test "resolve_file_delivery: already published returns 3, no temp conf left" \
         "$base STUB_OUT='RESULT=published\nDELIVERY=s3://dpla-hub-ohio/2026-09-16/\nLAST_SNAPSHOT=20260920_101010-ohio-MAP3_1.IndexRecord.jsonl\n' STUB_RC=3 \
@@ -1549,6 +1549,9 @@ main() {
     fi
     if [[ -f "$TEST_DIR/test-resolve-file-delivery.py" ]]; then
         run_test "resolve_file_delivery.py tests" "python3 '$TEST_DIR/test-resolve-file-delivery.py'"
+    fi
+    if [[ -f "$TEST_DIR/test-launch-ingest-delivery.py" ]]; then
+        run_test "3_launch_ingest.py --delivery tests" "python3 '$TEST_DIR/test-launch-ingest-delivery.py'"
     fi
     if [[ -f "$TEST_DIR/test-mississippi-scripts.py" ]]; then
         run_test "Mississippi harvest/refresh script tests" "python3 '$TEST_DIR/test-mississippi-scripts.py'"

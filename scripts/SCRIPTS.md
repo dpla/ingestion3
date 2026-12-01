@@ -244,6 +244,8 @@ To harvest a specific delivery anyway (e.g. to re-publish one that's already in 
 FILE_DELIVERY=s3://dpla-hub-ohio/2026-09-16/ ./scripts/ingest.sh ohio
 ```
 
+From your machine, `ingest_pipeline_python/3_launch_ingest.py <hub> --delivery s3://…` does the same on EC2. This is also the way to harvest a delivery whose name has no date, which the search never picks.
+
 This skips the search and the already-published check. The harvest reads a temporary copy of i3.conf pointing at the chosen delivery; i3.conf itself is never changed. The logic is in `ingest_pipeline_python/helper_scripts/resolve_file_delivery.py`, called through `resolve_file_delivery` in `common.sh`. To see what each file hub's next harvest would pick without running anything, use `python3 ingest_pipeline_python/helper_scripts/file_deliveries.py [--month N]`.
 
 #### IP-restricted hubs (TAILSCALE_EXIT_NODE)

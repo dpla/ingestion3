@@ -823,6 +823,10 @@ resolve_file_delivery() {
     py="$I3_HOME/venv/bin/python"
     [[ -x "$py" ]] || py="python3"
     tmp=$(mktemp "${TMPDIR:-/tmp}/i3-${hub}-conf.XXXXXX") || return 1
+    # HarvestEntry only accepts a --conf ending in .conf (Ingestion3Conf), and
+    # mktemp can't add a suffix portably, so rename the file it made.
+    mv "$tmp" "$tmp.conf" || { rm -f "$tmp"; return 1; }
+    tmp="$tmp.conf"
 
     out=$("$py" "$I3_HOME/ingest_pipeline_python/helper_scripts/resolve_file_delivery.py" \
         --hub "$hub" --conf "$I3_CONF" --out-conf "$tmp" \
