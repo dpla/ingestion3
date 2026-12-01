@@ -186,6 +186,14 @@ To resume a failed run partway through:
 python3 3_launch_ingest.py <hub> --resume-from mapping     # or enrichment / jsonl
 ```
 
+To harvest a specific delivery instead of the newest dated one (file hubs only):
+
+```bash
+python3 3_launch_ingest.py florida --delivery s3://dpla-hub-fl/SSDN-2026-Q4-submission.jsonl
+```
+
+Use this to harvest something the newest-delivery search wouldn't pick: an older delivery, an undated folder or a file in a subfolder, or one that's already published. (The search dates each delivery by the date in its name, or, for a file with none, by when it was uploaded; see "File hubs: which delivery is harvested" in `scripts/SCRIPTS.md`.) It checks the delivery is in S3, then launches `ingest.sh` with `FILE_DELIVERY` set, which skips the search and the already-published check. It can't be combined with `--resume-from` or `--mapping-only`, since those don't harvest.
+
 To run without the partner summary email at the end (for example, to review the counts before the hub hears about them):
 
 ```bash

@@ -4,12 +4,20 @@ Pick the delivery a file hub's harvest should read, at harvest time.
 
 For a hub with harvest.type = "file" and an s3:// endpoint in i3.conf, the
 endpoint only has to name the hub's bucket (e.g. s3://dpla-hub-fl/). This
-script finds the newest dated delivery in that bucket and writes a copy of
-i3.conf whose endpoint points at it, for the harvest to use. i3.conf itself is
-not changed. An endpoint that still names a dated delivery works too: only its
+script finds the newest delivery in that bucket and writes a copy of i3.conf
+whose endpoint points at it, for the harvest to use. i3.conf itself is not
+changed. An endpoint that still names a dated delivery works too: only its
 bucket is used.
 
+Deliveries are dated by the date in their name; as a fallback, a file with no
+date in its name is dated by its S3 upload date (see
+file_deliveries.scan_deliveries). Undated folders are listed as SKIPPED.
+
 Rules:
+  - Never go backwards: if the hub's newest JSONL snapshot (below) was built
+    from a different delivery that is as new as the one picked or newer, there
+    is nothing new; fail as published. If that delivery's date can't be
+    worked out, fail and ask for FILE_DELIVERY rather than guess.
   - The newest delivery is from the current month: harvest it (reruns in the
     same month are fine).
   - It's from an earlier month: harvest it only if it hasn't been published
@@ -21,8 +29,8 @@ Rules:
     or from runs that don't write it (the orchestrator), have no _DELIVERY;
     for those, a snapshot made on or after the delivery's date counts as
     having published it.
-  - No endpoint, the bucket can't be listed, or it has no dated delivery:
-    nothing to harvest, so fail.
+  - No endpoint, the bucket can't be listed, or it has no delivery: nothing
+    to harvest, so fail.
 
 Harvests are not checked: ingest.sh only syncs JSONL to S3, so harvests stay
 on the box and may be cleaned up.
@@ -34,9 +42,10 @@ Called by resolve_file_delivery in scripts/common.sh (ingest.sh, harvest.sh).
 
 Output (stdout, KEY=value lines for the shell):
   RESULT=skip        endpoint is not s3:// (local path): use i3.conf as-is
-  RESULT=ok          DELIVERY, DELIVERY_DATE, CURRENT_MONTH=yes|no, CONF
-  RESULT=published   DELIVERY, DELIVERY_DATE, LAST_SNAPSHOT
+  RESULT=ok          DELIVERY, DELIVERY_DATE, CURRENT_MONTH=yes|no|unknown, CONF
+  RESULT=published   DELIVERY, DELIVERY_DATE, LAST_SNAPSHOT, LAST_DELIVERY
   RESULT=none        REASON
+  SKIPPED            with any of the above: entries not treated as deliveries
 Human-readable detail goes to stderr.
 
 Exit status: 0 for skip/ok, 3 for published, 2 for none, 1 for other errors
@@ -121,6 +130,43 @@ def last_published(master_bucket, prefix):
     return newest, recorded
 
 
+def recorded_delivery_date(recorded, bucket, deliveries):
+    """Date (YYYYMMDD) of the delivery a snapshot's _DELIVERY names.
+
+    Looked up among the bucket's deliveries first, then from the date in its
+    last path part. Returns None if it's in another bucket (the hub moved
+    buckets; it says nothing about this one), or "" if it's in this bucket but
+    its date can't be worked out.
+    """
+    root = f"s3://{bucket}/"
+    if not recorded.startswith(root):
+        return None
+    key = recorded[len(root):].rstrip("/")
+    for name, date, _ in deliveries:
+        if name.rstrip("/") == key:
+            return date
+    last = key.split("/")[-1]
+    return fd._sortable_date(last) if fd._DATE_RE.search(last) else ""
+
+
+def forced_delivery_date(uri):
+    """Best-effort date for a FILE_DELIVERY: from the bucket listing when it's
+    a top-level entry, else from the date in its name, else ""."""
+    m = re.match(r"s3://([^/]+)/(.+)$", uri)
+    if not m:
+        return ""
+    bucket, key = m.group(1), m.group(2).rstrip("/")
+    try:
+        deliveries, _ = fd.scan_bucket(bucket)
+    except RuntimeError:
+        deliveries = []
+    for name, date, _ in deliveries:
+        if name.rstrip("/") == key:
+            return date
+    last = key.split("/")[-1]
+    return fd._sortable_date(last) if fd._DATE_RE.search(last) else ""
+
+
 def already_published(delivery_uri, delivery_date, snapshot_name, recorded):
     """True if the newest JSONL snapshot was built from this delivery."""
     if recorded:
@@ -161,47 +207,79 @@ def main(argv=None):
         return EXIT_OK
 
     forced = os.environ.get("FILE_DELIVERY", "").strip()
+    skipped_note = {}
     if forced:
         if not forced.startswith("s3://"):
             log(f"FILE_DELIVERY must be an s3:// path, got: {forced}")
             return EXIT_USAGE
         delivery = forced
-        delivery_date = fd._sortable_date(forced.rstrip("/").split("/")[-1])
+        delivery_date = forced_delivery_date(forced)
         log(f"FILE_DELIVERY set: harvesting {delivery} (no search, no already-published check)")
     else:
         bucket = re.match(r"s3://([^/]+)", endpoint).group(1)
         try:
-            entry, delivery_date = fd.newest_delivery(bucket)
+            deliveries, skipped = fd.scan_bucket(bucket)
         except RuntimeError as e:
             reason = f"can't list s3://{bucket}/: {e}"
             log(reason)
             emit(RESULT="none", REASON=reason)
             return EXIT_NONE
-        if not entry:
-            reason = f"no dated delivery in s3://{bucket}/"
+        if skipped:
+            log(f"Not treated as deliveries (folders with no date in the name): "
+                f"{', '.join(skipped)}")
+            skipped_note = {"SKIPPED": ", ".join(skipped)}
+        if not deliveries:
+            reason = f"no delivery in s3://{bucket}/"
             log(reason)
-            emit(RESULT="none", REASON=reason)
+            emit(RESULT="none", REASON=reason, **skipped_note)
             return EXIT_NONE
+        entry, delivery_date, how = deliveries[0]
         delivery = f"s3://{bucket}/{entry}"
-        log(f"Newest delivery: {delivery} ({delivery_date})")
+        dated_by = "upload date; no date in its name" if how == "uploaded" else "date in its name"
+        log(f"Newest delivery: {delivery} ({delivery_date}, by {dated_by})")
 
-        if delivery_date[:6] != this_month:
-            try:
-                snapshot, recorded = last_published(a.master_bucket, prefix)
-            except RuntimeError as e:
-                log(f"Can't check whether {delivery} was already published: {e}")
-                return EXIT_USAGE
-            if snapshot and already_published(delivery, delivery_date, snapshot, recorded):
-                how = "its _DELIVERY" if recorded else "date (no _DELIVERY recorded)"
-                log(f"Already published in {snapshot} (by {how}); no new delivery since.")
-                emit(RESULT="published", DELIVERY=delivery,
-                     DELIVERY_DATE=delivery_date, LAST_SNAPSHOT=snapshot)
+        try:
+            snapshot, recorded = last_published(a.master_bucket, prefix)
+        except RuntimeError as e:
+            log(f"Can't check whether {delivery} was already published: {e}")
+            return EXIT_USAGE
+
+        # Never go backwards: if the snapshot the indexer reads was built from
+        # a different delivery that's as new or newer (e.g. one harvested with
+        # FILE_DELIVERY), the one picked here isn't new.
+        if recorded and recorded.rstrip("/") != delivery.rstrip("/"):
+            rec_date = recorded_delivery_date(recorded, bucket, deliveries)
+            if rec_date == "":
+                reason = (f"the published JSONL snapshot {snapshot} was built from "
+                          f"{recorded}, whose date can't be worked out, so it's not "
+                          f"safe to tell whether {delivery} is newer. Harvest the "
+                          f"delivery you want with FILE_DELIVERY (launcher: --delivery)")
+                log(reason)
+                emit(RESULT="none", REASON=reason, **skipped_note)
+                return EXIT_NONE
+            if rec_date is not None and rec_date >= delivery_date:
+                log(f"The published JSONL snapshot {snapshot} was built from {recorded} "
+                    f"({rec_date}), which is as new as {delivery} ({delivery_date}) or "
+                    f"newer; nothing newer to harvest.")
+                emit(RESULT="published", DELIVERY=delivery, DELIVERY_DATE=delivery_date,
+                     LAST_SNAPSHOT=snapshot, LAST_DELIVERY=recorded, **skipped_note)
                 return EXIT_PUBLISHED
 
+        if delivery_date[:6] != this_month and snapshot and \
+                already_published(delivery, delivery_date, snapshot, recorded):
+            how = "its _DELIVERY" if recorded else "date (no _DELIVERY recorded)"
+            log(f"Already published in {snapshot} (by {how}); no new delivery since.")
+            emit(RESULT="published", DELIVERY=delivery, DELIVERY_DATE=delivery_date,
+                 LAST_SNAPSHOT=snapshot, LAST_DELIVERY=recorded or "", **skipped_note)
+            return EXIT_PUBLISHED
+
     Path(a.out_conf).write_text(fd.update_endpoint_in_conf(conf_text, hub, delivery))
+    if not delivery_date:
+        current = "unknown"
+    else:
+        current = "yes" if delivery_date[:6] == this_month else "no"
     emit(RESULT="ok", DELIVERY=delivery, DELIVERY_DATE=delivery_date,
-         CURRENT_MONTH="yes" if delivery_date[:6] == this_month else "no",
-         CONF=a.out_conf)
+         CURRENT_MONTH=current, CONF=a.out_conf, **skipped_note)
     return EXIT_OK
 
 

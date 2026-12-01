@@ -8,9 +8,12 @@ the newest dated delivery in the bucket the endpoint names
 (helper_scripts/resolve_file_delivery.py). This report lists, per hub, that
 newest delivery. It changes nothing.
 
-Deliveries can be dated folders (s3://bucket/20260619/) or dated files
-(s3://bucket/hub-2026-05-24.jsonl); folders and files are compared by the date
-in their name.
+Deliveries can be dated folders (s3://bucket/20260619/) or files
+(s3://bucket/hub-2026-05-24.jsonl). Each is dated by the date in its name
+(YYYY-MM-DD, YYYYMMDD or MMDDYYYY). As a fallback, a file with no date in its
+name is dated by when it was uploaded to S3, so the most recently added one
+wins. Undated folders aren't deliveries (S3 listings give them no date); the
+report lists them so they can be checked.
 
 The bucket-listing and date helpers here are shared with
 resolve_file_delivery.py.
@@ -107,15 +110,12 @@ def _sortable_date(entry):
 
 
 def list_s3_root(bucket):
-    """List top-level entries in s3://bucket/.
+    """List every top-level entry in s3://bucket/.
 
-    Returns two lists, each sorted newest-first:
-      dirs:   names with trailing '/'  e.g. ['20260901/', '20260619/']
-              sorted by date embedded in name (PRE lines carry no timestamp)
-      files:  names without trailing slash  e.g. ['hub-2026-05-24.jsonl']
-              sorted by S3 LastModified timestamp so mis-named files sort correctly
-
-    Only entries that contain a recognizable date in their name are returned.
+    Returns a list of (name, last_modified) tuples. Folders end in '/' and
+    have last_modified None (`aws s3 ls` gives prefixes no timestamp); files
+    have last_modified as YYYYMMDD. Raises RuntimeError if the bucket can't
+    be listed.
     """
     r = subprocess.run(
         ["aws", "s3", "ls", f"s3://{bucket}/", "--region", REGION] + _profile_args(),
@@ -124,31 +124,46 @@ def list_s3_root(bucket):
     if r.returncode != 0:
         raise RuntimeError(f"aws s3 ls s3://{bucket}/ failed: {r.stderr.strip()}")
 
-    dirs = []
-    files = []  # list of (last_modified_str, name)
-
+    entries = []
     for line in r.stdout.splitlines():
         # Directory prefix: "                           PRE 20260619/"
-        # No timestamp available for PRE entries — fall back to name-based sort.
         m = re.search(r"\bPRE\s+(.+?)/\s*$", line)
         if m:
-            name = m.group(1) + "/"
-            if _DATE_RE.search(name):
-                dirs.append(name)
+            entries.append((m.group(1) + "/", None))
             continue
         # Object: "2026-06-19 14:23:05   4321 hub-2026-05-24.jsonl"
-        m = re.search(
-            r"(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+\d+\s+(\S+)\s*$", line
-        )
+        m = re.search(r"(\d{4})-(\d{2})-(\d{2})\s+\d{2}:\d{2}:\d{2}\s+\d+\s+(\S+)\s*$", line)
         if m:
-            last_modified = m.group(1)  # "2026-06-19 14:23:05" — lexically sortable
-            name = m.group(2)
-            if _DATE_RE.search(name):
-                files.append((last_modified, name))
+            entries.append((m.group(4), m.group(1) + m.group(2) + m.group(3)))
+    return entries
 
-    dirs.sort(key=_sortable_date, reverse=True)
-    files.sort(key=lambda t: t[0], reverse=True)   # sort by S3 LastModified
-    return dirs, [name for _, name in files]
+
+def scan_deliveries(entries):
+    """Split bucket entries into deliveries and the entries that were skipped.
+
+    Returns (deliveries, skipped). deliveries is a list of (name, YYYYMMDD,
+    how), newest first, where how is "name" (date from the name) or
+    "uploaded" (a file with no date in its name, dated by its S3 upload
+    date, so the most recently added one wins). skipped lists undated
+    folders: `aws s3 ls` gives them no date, and a folder like archive/ that
+    had old files moved into it must not count as new.
+    """
+    deliveries, skipped = [], []
+    for name, last_modified in entries:
+        if _DATE_RE.search(name.rstrip("/")):
+            deliveries.append((name, _sortable_date(name.rstrip("/")), "name"))
+        elif last_modified:
+            deliveries.append((name, last_modified, "uploaded"))
+        else:
+            skipped.append(name)
+    # Newest first; on the same day a dated name beats an upload date.
+    deliveries.sort(key=lambda d: (d[1], d[2] == "name", d[0]), reverse=True)
+    return deliveries, skipped
+
+
+def scan_bucket(bucket):
+    """scan_deliveries for s3://bucket/. Raises RuntimeError if unlistable."""
+    return scan_deliveries(list_s3_root(bucket))
 
 
 # ── i3.conf parsing ───────────────────────────────────────────────────────────
@@ -213,18 +228,18 @@ def update_endpoint_in_conf(conf_text, hub, new_endpoint):
 
 
 def newest_delivery(bucket):
-    """Return (entry, YYYYMMDD) for the newest dated delivery in the bucket,
-    folder or file, or (None, None) if there is none.
+    """Return (entry, YYYYMMDD) for the newest delivery in the bucket, folder
+    or file, or (None, None) if there is none.
 
-    Folders and files are compared by the date in their name. Raises
-    RuntimeError if the bucket can't be listed.
+    Entries are dated by the date in their name, or for an undated file by its
+    upload date (see scan_deliveries). Raises RuntimeError if the bucket can't
+    be listed.
     """
-    dirs, files = list_s3_root(bucket)
-    candidates = dirs + files
-    if not candidates:
+    deliveries, _ = scan_bucket(bucket)
+    if not deliveries:
         return None, None
-    best = max(candidates, key=lambda e: _sortable_date(e.rstrip("/")))
-    return best, _sortable_date(best.rstrip("/"))
+    name, date, _ = deliveries[0]
+    return name, date
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
@@ -262,15 +277,19 @@ def main():
     for hub in sorted(file_hubs):
         bucket = file_hubs[hub]["bucket"]
         try:
-            entry, date = newest_delivery(bucket)
+            deliveries, skipped = scan_bucket(bucket)
         except RuntimeError as e:
             bad(f"{hub:<12} {e}")
             errors.append(hub)
             continue
-        if entry:
-            ok(f"{hub:<12} s3://{bucket}/{entry}  ({date})")
+        if deliveries:
+            entry, date, how = deliveries[0]
+            note = " (uploaded; no date in name)" if how == "uploaded" else ""
+            ok(f"{hub:<12} s3://{bucket}/{entry}  ({date}){note}")
         else:
-            warn(f"{hub:<12} no dated delivery in s3://{bucket}/ (the harvest would fail)")
+            warn(f"{hub:<12} no delivery in s3://{bucket}/ (the harvest would fail)")
+        if skipped:
+            warn(f"{'':<12} not treated as deliveries: {', '.join(skipped)}")
 
     print()
     info("Whether an older delivery was already published is checked at harvest time.")

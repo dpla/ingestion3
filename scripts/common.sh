@@ -810,6 +810,10 @@ get_harvest_type() {
 #   FILE_DELIVERY_CURRENT   yes | no: delivery is from the current month
 #   FILE_DELIVERY_LAST      newest published JSONL snapshot that already has it (when published)
 #   FILE_DELIVERY_REASON    why there's nothing to harvest (when none)
+#   FILE_DELIVERY_SKIPPED   bucket entries not treated as deliveries (undated
+#                           folders, undated non-data files), comma-separated
+#   FILE_DELIVERY_LAST_DELIVERY  delivery the newest JSONL snapshot was built
+#                           from, when recorded (when published)
 # Returns 0 to harvest, 3 if the delivery was already published, 2 if there's
 # nothing to harvest, 1 on other errors.
 resolve_file_delivery() {
@@ -817,12 +821,17 @@ resolve_file_delivery() {
     HARVEST_CONF="$I3_CONF"
     FILE_DELIVERY_RESULT="" FILE_DELIVERY_URI="" FILE_DELIVERY_CURRENT=""
     FILE_DELIVERY_LAST="" FILE_DELIVERY_REASON=""
+    FILE_DELIVERY_SKIPPED="" FILE_DELIVERY_LAST_DELIVERY=""
 
     [[ "$(get_harvest_type "$hub")" == "file" ]] || return 0
 
     py="$I3_HOME/venv/bin/python"
     [[ -x "$py" ]] || py="python3"
     tmp=$(mktemp "${TMPDIR:-/tmp}/i3-${hub}-conf.XXXXXX") || return 1
+    # HarvestEntry only accepts a --conf ending in .conf (Ingestion3Conf), and
+    # mktemp can't add a suffix portably, so rename the file it made.
+    mv "$tmp" "$tmp.conf" || { rm -f "$tmp"; return 1; }
+    tmp="$tmp.conf"
 
     out=$("$py" "$I3_HOME/ingest_pipeline_python/helper_scripts/resolve_file_delivery.py" \
         --hub "$hub" --conf "$I3_CONF" --out-conf "$tmp" \
@@ -833,6 +842,8 @@ resolve_file_delivery() {
     FILE_DELIVERY_CURRENT=$(printf '%s\n' "$out" | sed -n 's/^CURRENT_MONTH=//p')
     FILE_DELIVERY_LAST=$(printf '%s\n' "$out" | sed -n 's/^LAST_SNAPSHOT=//p')
     FILE_DELIVERY_REASON=$(printf '%s\n' "$out" | sed -n 's/^REASON=//p')
+    FILE_DELIVERY_SKIPPED=$(printf '%s\n' "$out" | sed -n 's/^SKIPPED=//p')
+    FILE_DELIVERY_LAST_DELIVERY=$(printf '%s\n' "$out" | sed -n 's/^LAST_DELIVERY=//p')
 
     if [[ $rc -eq 0 && "$FILE_DELIVERY_RESULT" == "ok" ]]; then
         HARVEST_CONF="$tmp"

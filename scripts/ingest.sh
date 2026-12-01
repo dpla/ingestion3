@@ -255,18 +255,28 @@ if [ "$SKIP_HARVEST" = false ] && [[ -z "$RESUME_FROM" ]]; then
     # delivery was already published.
     _fd_rc=0
     resolve_file_delivery "$PROVIDER" || _fd_rc=$?
+    # Undated folders the search skips: if the one you
+    # expected is here, harvest it with FILE_DELIVERY (launcher: --delivery).
+    _skipped_note=""
+    if [[ -n "$FILE_DELIVERY_SKIPPED" ]]; then
+        _skipped_note=" Not treated as deliveries (folders with no date in the name): \`$FILE_DELIVERY_SKIPPED\`."
+    fi
+    _published_from=""
+    if [[ -n "$FILE_DELIVERY_LAST_DELIVERY" && "$FILE_DELIVERY_LAST_DELIVERY" != "$FILE_DELIVERY_URI" ]]; then
+        _published_from=" (built from \`$FILE_DELIVERY_LAST_DELIVERY\`, which is as new or newer)"
+    fi
     case "$_fd_rc" in
         0) ;;
         2)
             log_error "Nothing to harvest for $PROVIDER: $FILE_DELIVERY_REASON"
-            slack_notify ":x: *$PROVIDER ingest FAILED* — nothing to harvest: $FILE_DELIVERY_REASON"
+            slack_notify ":x: *$PROVIDER ingest FAILED* — nothing to harvest: $FILE_DELIVERY_REASON.$_skipped_note"
             write_hub_status "$PROVIDER" failed --error="Nothing to harvest: $FILE_DELIVERY_REASON"
             TRAP_HANDLED=true
             exit 1
             ;;
         3)
             log_error "No new delivery for $PROVIDER: newest is $FILE_DELIVERY_URI, already published in JSONL snapshot $FILE_DELIVERY_LAST"
-            slack_notify ":x: *$PROVIDER ingest FAILED* — no new delivery. Newest in the bucket is \`$FILE_DELIVERY_URI\` (not this month), already published in JSONL snapshot \`$FILE_DELIVERY_LAST\`. To re-harvest it anyway, rerun with FILE_DELIVERY=$FILE_DELIVERY_URI."
+            slack_notify ":x: *$PROVIDER ingest FAILED* — no new delivery. Newest in the bucket is \`$FILE_DELIVERY_URI\`; the published JSONL snapshot \`$FILE_DELIVERY_LAST\`$_published_from already covers it. To re-harvest it anyway, rerun with FILE_DELIVERY=$FILE_DELIVERY_URI (launcher: --delivery).$_skipped_note"
             write_hub_status "$PROVIDER" failed --error="No new delivery (newest already published)"
             TRAP_HANDLED=true
             exit 1
@@ -285,6 +295,9 @@ if [ "$SKIP_HARVEST" = false ] && [[ -z "$RESUME_FROM" ]]; then
         _delivery_note=" from \`$FILE_DELIVERY_URI\`"
         if [[ "$FILE_DELIVERY_CURRENT" == "no" ]]; then
             slack_notify_resilient ":warning: *$PROVIDER*: newest delivery \`$FILE_DELIVERY_URI\` is from an earlier month but hasn't been published yet — harvesting it"
+        fi
+        if [[ -n "$FILE_DELIVERY_SKIPPED" ]]; then
+            log_warn "Not treated as deliveries for $PROVIDER: $FILE_DELIVERY_SKIPPED"
         fi
     fi
 

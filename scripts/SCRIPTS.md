@@ -222,17 +222,18 @@ fi
 
 #### File hubs: which delivery is harvested
 
-For a hub with `harvest.type = "file"` and an `s3://` endpoint, `ingest.sh` and `harvest.sh` don't harvest the i3.conf endpoint as written. They harvest the **newest dated delivery** in the bucket it names, so i3.conf only needs the bucket (e.g. `florida.harvest.endpoint = "s3://dpla-hub-fl/"`). An endpoint that still names a dated folder or file works too: only its bucket is used. Hubs with a local-path endpoint (ct, community-webs, virginias, ...) are unaffected.
+For a hub with `harvest.type = "file"` and an `s3://` endpoint, `ingest.sh` and `harvest.sh` don't harvest the i3.conf endpoint as written. They harvest the **newest delivery** in the bucket it names, so i3.conf only needs the bucket (e.g. `florida.harvest.endpoint = "s3://dpla-hub-fl/"`). An endpoint that still names a dated folder or file works too: only its bucket is used. Hubs with a local-path endpoint (ct, community-webs, virginias, ...) are unaffected.
 
-Deliveries can be dated folders (`2026-11-02/`, `20261102/`, `11022026/`) or dated files (`SSDN-2026-11-03.jsonl`). Folders and files are compared by the date in their name. Entries with no date in their name are ignored.
+Deliveries can be dated folders (`2026-11-02/`, `20261102/`, `11022026/`) or files (`SSDN-2026-11-03.jsonl`). Each is dated by the date in its name. As a fallback, a **file** with no date in its name (`SSDN-2026-Q4-submission.jsonl`) is dated by when it was uploaded to S3, so the most recently added one wins; on the same day, a dated name wins. **Folders** with no date in their name (`archive/`) are never picked, since S3 listings give them no date and old files moved into one would look new. They're listed in the log and in the Slack message when the harvest stops; to harvest one, use `FILE_DELIVERY` (below).
 
 | Newest delivery | What happens |
 |---|---|
+| Older than (or the same age as) a different delivery the newest JSONL snapshot was built from | The harvest **fails** before starting: there's nothing newer. This stops a later run going back to an older delivery after a newer one was harvested with `FILE_DELIVERY`. If that delivery's date can't be worked out, it also fails and asks for `FILE_DELIVERY`. |
 | From the current month | Harvested. Rerunning in the same month is fine. |
 | From an earlier month, not published yet | Harvested, with a Slack warning that it's from an earlier month. |
 | From an earlier month, already published | The harvest **fails** before starting: there's no new delivery. |
-| None (empty bucket, no dated entries), the bucket can't be listed, or no endpoint in i3.conf | The harvest **fails** before starting: there's nothing to harvest. |
-| From an earlier month, and the hub's JSONL in `dpla-master-dataset` can't be listed (e.g. access denied) | The harvest **fails** before starting, rather than risk re-publishing it. |
+| None (empty bucket, or only undated folders), the bucket can't be listed, or no endpoint in i3.conf | The harvest **fails** before starting: there's nothing to harvest. |
+| Any, when the hub's JSONL in `dpla-master-dataset` can't be listed (e.g. access denied) | The harvest **fails** before starting, rather than risk re-publishing it. |
 
 "Already published" means the delivery is in the hub's **newest JSONL snapshot** in `s3://dpla-master-dataset/<hub>/jsonl/`, the one the index rebuild reads (sparkindexer takes each hub's last snapshot in sort order). Harvests aren't checked: a harvest isn't necessarily published, and harvests made before `ingest.sh` began syncing each step aren't in S3.
 
@@ -243,6 +244,8 @@ To harvest a specific delivery anyway (e.g. to re-publish one that's already in 
 ```bash
 FILE_DELIVERY=s3://dpla-hub-ohio/2026-09-16/ ./scripts/ingest.sh ohio
 ```
+
+From your machine, `ingest_pipeline_python/3_launch_ingest.py <hub> --delivery s3://…` does the same on EC2. This is also the way to harvest an undated folder, or a delivery in a subfolder, which the search never picks.
 
 This skips the search and the already-published check. The harvest reads a temporary copy of i3.conf pointing at the chosen delivery; i3.conf itself is never changed. The logic is in `ingest_pipeline_python/helper_scripts/resolve_file_delivery.py`, called through `resolve_file_delivery` in `common.sh`. To see what each file hub's next harvest would pick without running anything, use `python3 ingest_pipeline_python/helper_scripts/file_deliveries.py [--month N]`.
 
