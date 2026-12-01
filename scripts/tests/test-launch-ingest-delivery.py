@@ -73,6 +73,18 @@ class PreflightTest(unittest.TestCase):
         self.assertIn("delivery you named", out.getvalue())
         self.assertIn(Q4, out.getvalue())
 
+    def test_preview_shows_undated_upload_as_newest(self):
+        listing = [("SSDN-2026-Q4-submission.jsonl", "20261201"),
+                   ("SSDN-2026-05-24.jsonl", "20260524"), ("archive/", None)]
+        out = io.StringIO()
+        with mock.patch.object(li.fd, "list_s3_root", return_value=listing), \
+                contextlib.redirect_stdout(out):
+            li.file_hub_preflight("florida", "dpla-hub-fl", non_interactive=True)
+        text = out.getvalue()
+        self.assertIn(f"The harvest will read the newest delivery:\n    {Q4}", text)
+        self.assertIn("(uploaded; no date in name)", text)
+        self.assertIn("Undated folders (not treated as deliveries): archive/", text)
+
     def test_named_delivery_missing(self):
         with mock.patch.object(li, "aws_s3_ls", return_value=""), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm:

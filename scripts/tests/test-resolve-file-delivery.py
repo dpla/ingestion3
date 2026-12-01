@@ -39,7 +39,8 @@ def conf(endpoint, hub="ohio"):
 
 class FakeS3:
     """deliveries: (dirs, files) in the hub bucket, or an Exception to raise.
-    snapshots: {JSONL snapshot name: _DELIVERY text, or None for no _DELIVERY}.
+    A file is a name, or (name, upload date YYYYMMDD) when the upload date
+    matters (undated names). snapshots: {JSONL snapshot name: _DELIVERY text, or None for no _DELIVERY}.
     ls_error: stderr for a failing jsonl/ listing."""
 
     def __init__(self, deliveries=((), ()), snapshots=None, ls_error="", cp_error=""):
@@ -53,7 +54,10 @@ class FakeS3:
         if isinstance(self.deliveries, Exception):
             raise self.deliveries
         dirs, files = self.deliveries
-        return list(dirs), list(files)
+        entries = [(d, None) for d in dirs]
+        for f in files:
+            entries.append(f if isinstance(f, tuple) else (f, "20200101"))
+        return entries
 
     def s3(self, args):
         self.calls.append(args)
@@ -116,7 +120,6 @@ class ResolveFileDeliveryTest(unittest.TestCase):
         self.assertEqual(kv["DELIVERY"], "s3://dpla-hub-ohio/2026-11-02/")
         self.assertEqual(kv["CURRENT_MONTH"], "yes")
         self.assertIn('"s3://dpla-hub-ohio/2026-11-02/"', self.out_endpoint())
-        self.assertEqual(s3.calls, [], "current-month delivery needs no published check")
 
     def test_current_month_rerun_is_allowed_even_if_published(self):
         s3 = FakeS3((["2026-11-02/"], []), {
@@ -197,11 +200,96 @@ class ResolveFileDeliveryTest(unittest.TestCase):
         self.assertEqual((code, kv["RESULT"]), (0, "ok"))
         self.assertIn('"s3://dpla-hub-ohio/2026-09-16/"', self.out_endpoint())
 
+    # ── undated deliveries: dated by upload, never going backwards ───────────
+    FL = "s3://dpla-hub-fl/"
+    Q4 = "SSDN-2026-Q4-submission.jsonl"
+
+    def test_undated_file_uploaded_last_is_picked(self):
+        s3 = FakeS3(([], [(self.Q4, "20261103"), "SSDN-2026-05-24.jsonl"]))
+        code, kv = self.run_resolver(self.FL, s3, hub="florida")
+        self.assertEqual((code, kv["RESULT"]), (0, "ok"))
+        self.assertEqual(kv["DELIVERY"], self.FL + self.Q4)
+        self.assertEqual((kv["DELIVERY_DATE"], kv["CURRENT_MONTH"]), ("20261103", "yes"))
+
+    def test_dated_name_newer_than_undated_upload_wins(self):
+        s3 = FakeS3(([], [(self.Q4, "20261001"), "SSDN-2026-11-02.jsonl"]))
+        code, kv = self.run_resolver(self.FL, s3, hub="florida")
+        self.assertEqual(kv["DELIVERY"], self.FL + "SSDN-2026-11-02.jsonl")
+
+    def test_same_day_dated_name_beats_upload_date(self):
+        deliveries, _ = fd.scan_deliveries([("x.jsonl", "20261102"), ("SSDN-2026-11-02.jsonl", "20200101")])
+        self.assertEqual(deliveries[0][0], "SSDN-2026-11-02.jsonl")
+
+    def test_undated_folder_is_skipped_and_reported(self):
+        s3 = FakeS3((["archive/", "2026-11-02/"], []))
+        code, kv = self.run_resolver("s3://dpla-hub-ohio/", s3)
+        self.assertEqual(kv["DELIVERY"], "s3://dpla-hub-ohio/2026-11-02/")
+        self.assertEqual(kv["SKIPPED"], "archive/")
+
+    def test_only_undated_folders_is_nothing_to_harvest(self):
+        code, kv = self.run_resolver("s3://dpla-hub-ohio/", FakeS3((["archive/"], [])))
+        self.assertEqual((code, kv["RESULT"], kv["SKIPPED"]), (rfd.EXIT_NONE, "none", "archive/"))
+
+    def test_published_newer_delivery_stops_an_older_pick(self):
+        # The snapshot was built from a delivery harvested with FILE_DELIVERY
+        # that the search doesn't see (in a subfolder), newer than the pick.
+        s3 = FakeS3((["2026-09-16/"], []), {
+            "20261020_101010" + SNAP: "s3://dpla-hub-ohio/special/2026-10-01.zip\n"})
+        code, kv = self.run_resolver("s3://dpla-hub-ohio/", s3)
+        self.assertEqual((code, kv["RESULT"]), (rfd.EXIT_PUBLISHED, "published"))
+        self.assertEqual(kv["LAST_DELIVERY"], "s3://dpla-hub-ohio/special/2026-10-01.zip")
+        self.assertFalse(os.path.exists(self.out_conf))
+
+    def test_published_newer_delivery_stops_even_in_the_current_month(self):
+        s3 = FakeS3((["2026-11-02/"], []), {
+            "20261120_101010" + SNAP: "s3://dpla-hub-ohio/special/2026-11-15.zip\n"})
+        code, kv = self.run_resolver("s3://dpla-hub-ohio/", s3)
+        self.assertEqual((code, kv["RESULT"]), (rfd.EXIT_PUBLISHED, "published"))
+
+    def test_published_undatable_delivery_asks_for_file_delivery(self):
+        s3 = FakeS3((["2026-09-16/"], []), {
+            "20261020_101010" + SNAP: "s3://dpla-hub-ohio/special/latest.zip\n"})
+        code, kv = self.run_resolver("s3://dpla-hub-ohio/", s3)
+        self.assertEqual((code, kv["RESULT"]), (rfd.EXIT_NONE, "none"))
+        self.assertIn("FILE_DELIVERY", kv["REASON"])
+        self.assertFalse(os.path.exists(self.out_conf))
+
+    def test_published_older_delivery_lets_the_newer_one_through(self):
+        s3 = FakeS3((["2026-10-23/", "2026-09-16/"], []), {
+            "20260920_101010" + SNAP: "s3://dpla-hub-ohio/2026-09-16/\n"})
+        code, kv = self.run_resolver("s3://dpla-hub-ohio/", s3)
+        self.assertEqual((code, kv["DELIVERY"]), (0, "s3://dpla-hub-ohio/2026-10-23/"))
+
+    def test_published_delivery_in_another_bucket_is_ignored(self):
+        s3 = FakeS3((["2026-10-23/"], []), {
+            "20261024_101010" + SNAP: "s3://old-ohio-bucket/latest.zip\n"})
+        code, kv = self.run_resolver("s3://dpla-hub-ohio/", s3)
+        self.assertEqual((code, kv["RESULT"]), (0, "ok"))
+
+    def test_florida_after_publishing_the_q4_file_does_not_go_back_to_may(self):
+        # The Q4 file was published; the next run must not pick May again.
+        s3 = FakeS3(([], [(self.Q4, "20261103"), "SSDN-2026-05-24.jsonl"]), {
+            "20261103_101010-florida-MAP3_1.IndexRecord.jsonl": self.FL + self.Q4 + "\n"})
+        code, kv = self.run_resolver(self.FL, s3, hub="florida")
+        # Picks the Q4 file again (newest); in its own month that's a rerun.
+        self.assertEqual((code, kv["DELIVERY"]), (0, self.FL + self.Q4))
+
+    def test_forced_undated_delivery_is_dated_by_upload(self):
+        s3 = FakeS3(([], [(self.Q4, "20261103")]))
+        code, kv = self.run_resolver(self.FL, s3, hub="florida",
+                                     env={"FILE_DELIVERY": self.FL + self.Q4})
+        self.assertEqual((kv["DELIVERY_DATE"], kv["CURRENT_MONTH"]), ("20261103", "yes"))
+
+    def test_forced_delivery_not_in_the_listing_has_unknown_month(self):
+        code, kv = self.run_resolver(self.FL, FakeS3(([], [])), hub="florida",
+                                     env={"FILE_DELIVERY": self.FL + "sub/latest.zip"})
+        self.assertEqual((code, kv["CURRENT_MONTH"]), (0, "unknown"))
+
     # ── nothing to harvest ───────────────────────────────────────────────────
     def test_empty_bucket_fails(self):
         code, kv = self.run_resolver("s3://dpla-hub-ohio/", FakeS3(([], [])))
         self.assertEqual((code, kv["RESULT"]), (rfd.EXIT_NONE, "none"))
-        self.assertIn("no dated delivery", kv["REASON"])
+        self.assertIn("no delivery in s3://dpla-hub-ohio/", kv["REASON"])
 
     def test_unlistable_bucket_fails_with_one_line_reason(self):
         s3 = FakeS3(RuntimeError("aws s3 ls failed:\nAccessDenied\nmore"))

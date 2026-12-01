@@ -32,6 +32,7 @@ import sys
 import time
 
 from helper_scripts.hub_conf import lookup_hub_in_conf
+from helper_scripts import file_deliveries as fd
 
 def _load_dotenv():
     cfg = {}
@@ -198,57 +199,20 @@ def get_harvest_type(hub: str) -> str:
 
 
 # ── S3 delivery helpers ───────────────────────────────────────────────────────
-def _sortable_date(entry: str) -> str:
-    """Return a YYYYMMDD string for sorting delivery entry names newest-first.
+def list_deliveries(bucket: str):
+    """Return (deliveries, skipped) for the bucket, as the harvest sees them.
 
-    Handles three formats found in hub buckets:
-      YYYY-MM-DD  (ISO, with dashes)   → strip dashes
-      YYYYMMDD    (8 digits, year first) → keep as-is
-      MMDDYYYY    (8 digits, month first, e.g. Georgia) → reorder to YYYYMMDD
+    Uses helper_scripts/file_deliveries.py, the same code the harvest uses on
+    EC2, so the preview matches what will be picked. deliveries is a list of
+    (name, YYYYMMDD, how), newest first; how is "name" or "uploaded" (no date
+    in the name, dated by its S3 upload date). skipped lists undated folders.
+    Returns ([], []) if the bucket can't be listed.
     """
-    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", entry)
-    if m:
-        return m.group(1) + m.group(2) + m.group(3)
-    # Require a plausible 4-digit year (19xx or 20xx) in either the YYYYMMDD
-    # or MMDDYYYY position to avoid treating arbitrary 8-digit numbers as dates.
-    m = re.search(r"((?:19|20)\d{6}|\d{4}(?:19|20)\d{2})", entry)
-    if m:
-        s = m.group(1)
-        # If the first 4 digits are a plausible year, it's YYYYMMDD; else MMDDYYYY.
-        if 1900 <= int(s[:4]) <= 2099:
-            return s
-        return s[4:] + s[:4]  # MMDDYYYY → YYYYMMDD
-    return entry
-
-
-def list_deliveries(bucket: str) -> list[str]:
-    """Return all top-level entries (folders and files) in the bucket, sorted newest-first.
-
-    Handles both subdirectory deliveries (PRE entries) and flat file deliveries
-    (e.g. s3://dpla-hub-fl/SSDN-2026-05-24.jsonl dropped directly in the bucket).
-    """
-    out = aws_s3_ls(f"s3://{bucket}/")
-    dated = []    # entries that contain a YYYY-MM-DD date — sorted newest-first
-
-    for line in out.splitlines():
-        # Subdirectory: "                           PRE some-folder/"
-        m = re.search(r"PRE\s+(.+?)/\s*$", line)
-        if m:
-            entry = m.group(1) + "/"
-        else:
-            # File: "2026-05-24 12:34:56      123456 SSDN-2026-05-24.jsonl"
-            m = re.search(r"\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\d+\s+(\S+)\s*$", line)
-            if not m:
-                continue
-            entry = m.group(1)
-
-        # Only keep entries that look like a date delivery — either ISO format
-        # (YYYY-MM-DD) or a plain 8-digit date string (MMDDYYYY / YYYYMMDD).
-        # Non-dated entries like "archive/" are skipped.
-        if re.search(r"\d{4}-\d{2}-\d{2}|(?:19|20)\d{6}|\d{4}(?:19|20)\d{2}", entry):
-            dated.append(entry)
-
-    return sorted(dated, key=_sortable_date, reverse=True)
+    try:
+        return fd.scan_bucket(bucket)
+    except RuntimeError as e:
+        print(f"  {e}")
+        return [], []
 
 
 # ── file-hub pre-flight ───────────────────────────────────────────────────────
@@ -256,8 +220,8 @@ def file_hub_preflight(hub: str, bucket: str, non_interactive: bool = False,
                        delivery: str = "") -> None:
     """Show S3 deliveries and the one the harvest will read; prompt to confirm.
 
-    Exits if the bucket has no dated delivery (the harvest would fail), or if
-    a --delivery was given and isn't in S3.
+    Exits if the bucket has no delivery (the harvest would fail), or if a
+    --delivery was given and isn't in S3.
     In non-interactive mode the confirmation prompt is skipped.
     """
     if delivery:
@@ -274,28 +238,32 @@ skipped (ingest.sh runs with FILE_DELIVERY set).
         return
 
     print(f"\nChecking s3://{bucket}/ for deliveries …")
-    deliveries = list_deliveries(bucket)
+    deliveries, skipped = list_deliveries(bucket)
     if not deliveries:
-        print(f"  No delivery folders found in s3://{bucket}/")
+        print(f"  No deliveries found in s3://{bucket}/")
+        if skipped:
+            print(f"  Undated folders (not treated as deliveries): {', '.join(skipped)}")
         print("  Check the bucket name or whether a delivery has arrived yet.")
         sys.exit(1)
 
-    print(f"  Available deliveries:")
-    for d in deliveries[:5]:
-        print(f"    {d}")
+    print("  Available deliveries (newest first):")
+    for name, date, how in deliveries[:5]:
+        note = "  (uploaded; no date in name)" if how == "uploaded" else ""
+        print(f"    {name}  {date}{note}")
     if len(deliveries) > 5:
         print(f"    … and {len(deliveries) - 5} older")
+    if skipped:
+        print(f"  Undated folders (not treated as deliveries): {', '.join(skipped)}")
 
-    # The harvest reads the newest dated delivery in the bucket itself
-    # (resolve_file_delivery in scripts/common.sh); i3.conf only names the bucket.
-    latest = f"s3://{bucket}/{deliveries[0]}"
+    # The harvest picks the same delivery on EC2 (resolve_file_delivery in
+    # scripts/common.sh); i3.conf only names the bucket.
+    latest = f"s3://{bucket}/{deliveries[0][0]}"
     print(f"""
 The harvest will read the newest delivery:
     {latest}
-No i3.conf edit needed. If that delivery is from an earlier month and was
-already published, the harvest fails rather than re-ingesting it.
-Deliveries without a date in their name aren't listed or picked; to harvest
-one, relaunch with --delivery s3://{bucket}/<name>.
+No i3.conf edit needed. If the published JSONL already has it, or a newer
+delivery, the harvest fails rather than re-ingesting it. To harvest a
+different delivery, relaunch with --delivery s3://{bucket}/<name>.
 """)
     _confirm_launch(non_interactive)
 
