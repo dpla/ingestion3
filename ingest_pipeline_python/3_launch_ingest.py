@@ -215,6 +215,29 @@ def list_deliveries(bucket: str):
         return [], []
 
 
+def delivery_problem(delivery: str, listing: str) -> str:
+    """Why `delivery` isn't a usable S3 delivery, given `aws s3 ls <delivery>`
+    output, or "" if it is.
+
+    `aws s3 ls` matches by prefix, so check the listing itself: a folder
+    (ending in /) must have something in it, and a file must be listed under
+    its exact name, so s3://b/x.jsonl isn't satisfied by x.jsonl.bak.
+    """
+    lines = [l for l in listing.splitlines() if l.strip()]
+    if delivery.endswith("/"):
+        return "" if lines else f"Not found in S3, empty, or not readable: {delivery}"
+    name = delivery.rstrip("/").rsplit("/", 1)[-1]
+    for line in lines:
+        m = re.search(r"\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\s+\d+\s+(\S+)\s*$", line)
+        if m and m.group(1) == name:
+            return ""
+    for line in lines:
+        m = re.search(r"\bPRE\s+(.+?)/\s*$", line)
+        if m and m.group(1) == name:
+            return f"{delivery} is a folder; pass it with a trailing slash: {delivery}/"
+    return f"Not found in S3 (or not readable): {delivery}"
+
+
 # ── file-hub pre-flight ───────────────────────────────────────────────────────
 def file_hub_preflight(hub: str, bucket: str, non_interactive: bool = False,
                        delivery: str = "") -> None:
@@ -226,8 +249,9 @@ def file_hub_preflight(hub: str, bucket: str, non_interactive: bool = False,
     """
     if delivery:
         print(f"\nChecking {delivery} …")
-        if not aws_s3_ls(delivery).strip():
-            sys.exit(f"  Not found in S3 (or not readable): {delivery}")
+        problem = delivery_problem(delivery, aws_s3_ls(delivery))
+        if problem:
+            sys.exit(f"  {problem}")
         print(f"""
 The harvest will read the delivery you named:
     {delivery}
@@ -341,10 +365,10 @@ def main() -> None:
     parser.add_argument("--bucket", help="S3 bucket for file hubs (default: dpla-hub-<hub>).")
     parser.add_argument(
         "--delivery", metavar="S3_URI",
-        help="File hubs: harvest this delivery (s3://bucket/path) instead of the newest "
-             "dated one, skipping the already-published check. Passes FILE_DELIVERY to "
-             "ingest.sh. Use for deliveries without a date in their name, or to "
-             "re-harvest a published one.",
+        help="File hubs: harvest this delivery (s3://bucket/path; folders end in /) "
+             "instead of the newest one, skipping the already-published check. Passes "
+             "FILE_DELIVERY to ingest.sh. Use for an older or already-published "
+             "delivery, an undated folder, or a file in a subfolder.",
     )
     parser.add_argument(
         "--resume-from",

@@ -66,7 +66,7 @@ class DeliveryArgTest(unittest.TestCase):
 class PreflightTest(unittest.TestCase):
     def test_named_delivery_found(self):
         out = io.StringIO()
-        with mock.patch.object(li, "aws_s3_ls", return_value="2026-12-01 13:33:10 1 x.jsonl\n"), \
+        with mock.patch.object(li, "aws_s3_ls", return_value="2026-12-01 13:33:10 1 SSDN-2026-Q4-submission.jsonl\n"), \
                 mock.patch.object(li, "list_deliveries", side_effect=AssertionError("no search")), \
                 contextlib.redirect_stdout(out):
             li.file_hub_preflight("florida", "dpla-hub-fl", non_interactive=True, delivery=Q4)
@@ -90,6 +90,29 @@ class PreflightTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as cm:
             li.file_hub_preflight("florida", "dpla-hub-fl", non_interactive=True, delivery=Q4)
         self.assertIn("Not found in S3", str(cm.exception.code))
+
+
+class DeliveryProblemTest(unittest.TestCase):
+    FILE_LS = "2026-12-01 13:33:10  486752155 SSDN-2026-Q4-submission.jsonl\n"
+
+    def test_exact_file_is_ok(self):
+        self.assertEqual(li.delivery_problem(Q4, self.FILE_LS), "")
+
+    def test_similarly_prefixed_file_does_not_count(self):
+        ls = "2026-12-01 13:33:10  1 SSDN-2026-Q4-submission.jsonl.bak\n"
+        self.assertIn("Not found", li.delivery_problem(Q4, ls))
+
+    def test_folder_with_children_is_ok(self):
+        ls = "2026-11-02 10:00:00  12 part-0001.xml\n"
+        self.assertEqual(li.delivery_problem("s3://dpla-hub-ohio/2026-11-02/", ls), "")
+
+    def test_empty_folder_is_rejected(self):
+        self.assertIn("Not found", li.delivery_problem("s3://dpla-hub-ohio/2026-11-02/", ""))
+
+    def test_folder_without_slash_asks_for_one(self):
+        ls = "                           PRE 2026-11-02/\n"
+        msg = li.delivery_problem("s3://dpla-hub-ohio/2026-11-02", ls)
+        self.assertIn("trailing slash", msg)
 
 
 class LaunchCommandTest(unittest.TestCase):
