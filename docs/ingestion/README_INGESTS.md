@@ -164,15 +164,17 @@ Things to know:
   and every harvest runs it once before looking anything up.
 - **The record count is checked against the hub's published total.** The
   harvester reads `info.total` for `harvest.query` at the end of the run. Up to
-  0.5% short logs a `<HUB> TALLY GAP` warning; more than that fails the harvest.
+  the tolerance short — 0.5% unless `harvest.lookup.maxShortfall` sets another —
+  logs a `<HUB> TALLY GAP` warning; more than that fails the harvest.
   `<HUB> TALLY NOT VERIFIED` means the total could not be read and the count was
   not compared.
 - **A `DISCOVERY GAP`, `DISCOVERY INCOMPLETE` or `DISCOVERY FAILED` warning means
   the harvest is not complete**, even though it did not fail.
 - **This is a workaround.** `newrecords` only sees records that are new to Primo,
   so a record that already existed and was later added to what the hub publishes
-  to DPLA is never discovered; the tally check is the only thing that notices.
-  It prevents drift; it does not guarantee completeness. The real fix is Ex
+  to DPLA is never discovered; the tally check is the only thing that notices,
+  and only when the gap is larger than the tolerance and the total could be
+  read. It limits drift; it does not prevent it or guarantee completeness. The real fix is Ex
   Libris lifting the cap or the hub providing a bulk feed.
 
 ### NARA

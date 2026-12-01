@@ -114,15 +114,19 @@ object DiscoverIdsEntry extends ConfUtils {
 
   /** Top-level hub keys with `harvest.discovery.enabled = true`.
     *
-    * Read straight from the parsed conf rather than by pattern-matching the file
-    * text, so a hub cannot be missed because of formatting.
+    * Read from the parsed and resolved conf -- the same reading
+    * [[dpla.ingestion3.confs.Ingestion3Conf]] gives a named hub -- and not by
+    * pattern-matching the file text, so a hub cannot be missed because of
+    * formatting or because its flag is a substitution. A value that is
+    * neither on nor off leaves the hub out, and says so: an `all` run must not
+    * skip a hub over a typo without a word.
     */
   private[ingest] def enabledHubs(confFile: String): Seq[String] = {
     ConfigFactory.invalidateCaches()
     val contents = getConfigContents(confFile).getOrElse(
       throw new RuntimeException(s"Unable to load configuration file at $confFile")
     )
-    val config = ConfigFactory.parseString(contents)
+    val config = ConfigFactory.parseString(contents).resolve()
     config
       .root()
       .keySet()
@@ -130,18 +134,33 @@ object DiscoverIdsEntry extends ConfUtils {
       .toSeq
       .sorted
       .filter { hub =>
-        Try {
-          val path = s"$hub.harvest.discovery.enabled"
-          config.hasPath(path) && isEnabled(Some(config.getString(path)))
-        }.getOrElse(false)
+        val path = s"$hub.harvest.discovery.enabled"
+        Try(if (config.hasPath(path)) Some(config.getString(path)) else None) match {
+          case Success(raw) =>
+            raw.filterNot(isRecognised).foreach { value =>
+              logger.warn(
+                s"$hub: harvest.discovery.enabled is '$value', which is neither on nor off. " +
+                  s"Discovery is NOT running for $hub; fix the value in $confFile."
+              )
+            }
+            isEnabled(raw)
+          case Failure(e) =>
+            logger.warn(s"$hub: harvest.discovery.enabled could not be read (${messageOf(e)}); treated as off")
+            false
+        }
       }
   }
 
   /** HOCON permits `true`, `"true"`, `yes` and `on`; treat anything else as off
     * so a typo disables a hub loudly rather than enabling it silently.
     */
-  private[ingest] def isEnabled(raw: Option[String]): Boolean =
-    raw.map(_.trim.toLowerCase).exists(Set("true", "yes", "on", "1"))
+  private[ingest] def isEnabled(raw: Option[String]): Boolean = PrimoIdDiscovery.isOn(raw)
+
+  /** True for a value that plainly means on or off. */
+  private[ingest] def isRecognised(raw: String): Boolean = {
+    val v = Option(raw).getOrElse("").trim.toLowerCase
+    PrimoIdDiscovery.OnValues(v) || PrimoIdDiscovery.OffValues(v)
+  }
 }
 
 private class DiscoverCmdArgs(arguments: Seq[String]) extends ScallopConf(arguments) {

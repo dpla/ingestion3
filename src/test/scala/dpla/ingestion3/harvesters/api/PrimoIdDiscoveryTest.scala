@@ -248,6 +248,18 @@ class PrimoIdDiscoveryTest extends AnyFlatSpec with Matchers {
     totalOf(parse("""{"info":{"total":"many"}}""")) shouldBe None
   }
 
+  it should "refuse a negative, fractional or oversized total" in {
+    totalOf(parse("""{"info":{"total":-1}}""")) shouldBe None
+    totalOf(parse("""{"info":{"total":"-1"}}""")) shouldBe None
+    totalOf(parse("""{"info":{"total":12.5}}""")) shouldBe None
+    totalOf(parse("""{"info":{"total":4294967296}}""")) shouldBe None
+  }
+
+  it should "keep a genuine zero, and a whole number written as a decimal" in {
+    totalOf(parse("""{"info":{"total":0}}""")) shouldBe Some(0)
+    totalOf(parse("""{"info":{"total":12.0}}""")) shouldBe Some(12)
+  }
+
   "recordIdOf" should "extract an id nested under control" in {
     val doc = parse("""{"pnx":{"control":{"recordid":["alma991014112361805566"]}}}""")
     recordIdOf(doc) shouldBe Some("alma991014112361805566")
@@ -297,30 +309,6 @@ class PrimoIdDiscoveryTest extends AnyFlatSpec with Matchers {
   "parseIdFile" should "read ids, skipping blanks and comments" in {
     val lines = Iterator("# written by discovery", "", "  id1  ", "id2", "   ")
     parseIdFile(lines) shouldBe Seq("id1", "id2")
-  }
-
-  "newestIdFile" should "pick the latest by lexical order" in {
-    val names = Seq("20260901_120000.ids", "20260918_090000.ids", "20260910_235959.ids")
-    newestIdFile(names) shouldBe Some("20260918_090000.ids")
-  }
-
-  it should "ignore files that are not id files" in {
-    newestIdFile(Seq("notes.txt", "_STATE.json", "20260901_120000.ids")) shouldBe
-      Some("20260901_120000.ids")
-  }
-
-  it should "return None when nothing matches" in {
-    newestIdFile(Seq("notes.txt")) shouldBe None
-    newestIdFile(Seq.empty) shouldBe None
-  }
-
-  "idFileDate" should "read the date out of the filename" in {
-    idFileDate("20260918_090000.ids") shouldBe Some(LocalDate.of(2026, 9, 18))
-  }
-
-  it should "return None for a name it cannot read" in {
-    idFileDate("latest.ids") shouldBe None
-    idFileDate("") shouldBe None
   }
 
   // -- the gap ----------------------------------------------------------------
@@ -565,16 +553,55 @@ class PrimoIdDiscoveryTest extends AnyFlatSpec with Matchers {
   "the last-run marker" should "never be mistaken for an id file" in {
     // loadKnownIds reads every *.ids file as ids; the marker must not be one.
     LastRunFileName should not endWith IdFileSuffix
-    newestIdFile(Seq(LastRunFileName)) shouldBe None
   }
 
-  "latest" should "pick the most recent date" in {
-    latest(Seq(LocalDate.of(2026, 9, 12), LocalDate.of(2026, 11, 24), LocalDate.of(2026, 1, 1))) shouldBe
-      Some(LocalDate.of(2026, 11, 24))
+  // -- proof that slices cover what they slice --------------------------------
+
+  "partitions" should "accept slices that add up and share no record" in {
+    partitions(6, 6, Seq(Set("A", "B", "C"), Set("D", "E", "F"))) shouldBe true
   }
 
-  it should "return None when there is nothing to compare" in {
-    latest(Seq.empty) shouldBe None
+  it should "not take an exact sum as proof when slices overlap" in {
+    // [A,B,C] + [C,D,E] add up to six while F is in neither.
+    partitions(6, 6, Seq(Set("A", "B", "C"), Set("C", "D", "E"))) shouldBe false
+  }
+
+  it should "not accept slices that add up to more or less than the parent" in {
+    partitions(6, 7, Seq(Set("A", "B", "C"), Set("D", "E", "F", "G"))) shouldBe false
+    partitions(6, 5, Seq(Set("A", "B", "C"), Set("D", "E"))) shouldBe false
+  }
+
+  it should "allow one record on several rows of the same slice" in {
+    // Rows, not ids, are what add up: a slice of three rows may hold two records.
+    partitions(6, 6, Seq(Set("A", "B"), Set("D", "E", "F"))) shouldBe true
+  }
+
+  "answeredDocs" should "return the records a response lists" in {
+    answeredDocs(parse("""{"info":{"total":1},"docs":[{"a":1}]}""")).map(_.size) shouldBe Some(1)
+  }
+
+  it should "read an empty list, or a count of zero, as nothing matching" in {
+    answeredDocs(parse("""{"info":{"total":0},"docs":[]}""")) shouldBe Some(Nil)
+    answeredDocs(parse("""{"docs":[]}""")) shouldBe Some(Nil)
+    answeredDocs(parse("""{"info":{"total":0}}""")) shouldBe Some(Nil)
+  }
+
+  it should "not read a 200 with no answer in it as nothing matching" in {
+    // A gateway's error page or a cut-off body: retry, do not retire the id.
+    answeredDocs(parse("""{"status":"ok"}""")) shouldBe None
+    answeredDocs(parse("""{"info":{"total":3}}""")) shouldBe None
+    answeredDocs(parse("""{"docs":"nope"}""")) shouldBe None
+  }
+
+  "unidentifiedIn" should "count rows with no usable record id" in {
+    val docs = Seq(
+      parse("""{"pnx":{"control":{"recordid":["A"]}}}"""),
+      parse("""{"pnx":{"control":{}}}"""),
+      parse("""{"pnx":{"control":{"recordid":[""]}}}"""),
+      parse("""{"pnx":{"control":{"recordid":["A"]}}}""")
+    )
+    unidentifiedIn(docs) shouldBe 2
+    unidentifiedIn(Seq.empty) shouldBe 0
   }
 
   // -- results ----------------------------------------------------------------

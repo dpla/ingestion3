@@ -679,13 +679,13 @@ cap twice in 2026 — and because what works on one tenant does not on the next.
 | How one record is asked for | The lookup forms in `LookupCandidates` are tried on a sample of ids already held; the first to return the very record asked for leads. An id it does not find is tried on the other forms before it is believed gone. (Seen so far: one tenant answers `rid,exact,<id>`, another only a keyword search on the id's bare number.) |
 | How deep one query may page | A configured cap is tried; if the tenant refuses it, or none is set, the deepest offset served is found by bisection and the cap derived from it. A refused configured cap logs `<HUB> PAGING CAP CHANGED`. |
 | Which `newrecords` window to read | The narrowest that reaches back to the last complete discovery run — a week, on the weekly schedule — or the widest if there is no such run. |
-| How to slice a window too large to page | By whichever method is shown to cover it: a facet the tenant returned for that result, or a leading-character title prefix. A method is used only if its slices add up to the whole, and where that cannot prove coverage the ids read back are counted too. `begins_with` is a character prefix on one tenant and a whole-word match on another, so no single method can be assumed. A run stops slicing after 1,500 requests and reports what it could not reach. |
+| How to slice a window too large to page | By whichever method is shown to cover it: a facet the tenant returned for that result, or a leading-character title prefix. A method is believed only on evidence: its slices add up to exactly the whole and share no record, or as many distinct ids came back as the whole has rows. Adding up alone is not enough, since two overlapping slices can add up while a record sits in neither. Ids are kept from every method tried, and only the method finally relied on decides whether the run is complete. `begins_with` is a character prefix on one tenant and a whole-word match on another, so no single method can be assumed. A run stops slicing after 1,500 requests and reports what it could not reach. |
 
 | Key | Purpose | Getty | Mississippi |
 |-----|---------|-------|-------------|
 | `harvest.query` | **Required.** The hub's whole published set; the tally target | `facet_local5,exact,DPLA` | `any,contains,**` |
 | `harvest.discovery.viewParams` | **Required.** The Primo view | `vid=DPLA,...` | `vid=01USM_INST:MDL,...` |
-| `harvest.discovery.partitionBaseFacets` | The base query restated as facets, where it has that form; added to every lookup | `facet_local5,include,DPLA` | unset |
+| `harvest.discovery.partitionBaseFacets` | The base query restated as facets; added to every lookup and every title-prefix slice. **Needed whenever `harvest.query` narrows the view** | `facet_local5,include,DPLA` | unset |
 | `harvest.discovery.maxOffset` / `pageLimit` | Paging cap, as a hint to try first | `1999` / `1000` | `400` / `100` |
 | `harvest.lookup.query` (+ `digitsOnly`, `limit`) | Pins the lookup form instead of finding it | unset | unset |
 | `harvest.lookup.workers` | Concurrent lookups | default `6` | default |
@@ -698,8 +698,10 @@ banked by discovery:
   the newest directory carrying a `_SUCCESS` marker. Each run's output is the
   next run's seed, with nothing to configure.
 - *Discovery.* `PrimoIdDiscovery` asks the tenant's `newrecords` facet for
-  everything added in the last 90 days and writes the ids to
-  `$DPLA_DATA/<hub>/discovery/*.ids`. It runs weekly from GitHub Actions
+  everything added since its last complete run — the narrowest window that
+  reaches back that far, 90 days at most — and writes the ids to
+  `$DPLA_DATA/<hub>/discovery/*.ids`. A routine weekly run reads a week; it
+  does not re-read the full 90 days. It runs weekly from GitHub Actions
   (`discover.sh`, for hubs with `harvest.discovery.enabled = true`) and once at
   the start of every harvest, whatever that flag says. The harvester runs that
   pass itself; `ingest.sh` does not call `discover.sh`. A window that cannot be read in full is
@@ -708,11 +710,17 @@ banked by discovery:
 
 **Both halves of the seed are kept in S3, and brought back when the box has
 lost them.** The harvester reads the seed from the box's disk, which is not
-durable. So `ingest.sh` syncs each harvest to S3 as it always has, syncs
-`<hub>/discovery/` after the harvest, and before the next one restores from S3
+durable. So `ingest.sh` syncs each harvest to S3 as it always has, uploads
+`<hub>/discovery/` as soon as the harvest step ends — whether it succeeded or
+failed, since ids are banked before the lookups that can still fail — and
+before the next one restores from S3
 whatever is missing: banked ids always (`restore_discovery_ids`), and the newest
 complete harvest only when the box holds none (`restore_seed_harvest`).
-`discover.sh` restores banked ids before each run and syncs them after.
+`discover.sh` restores banked ids before each run and uploads them after.
+In both directions the id files travel first and `_LAST_COMPLETE_RUN` only once
+they have all arrived (`restore_discovery_ids`, `upload_discovery_ids`): that
+marker is what lets the next run narrow its window, so it must never be
+anywhere ahead of the ids it vouches for.
 `prune-hub-data.sh` never touches `discovery/` and always keeps the newest
 harvests.
 
@@ -730,8 +738,9 @@ gone.
 
 **What stops a bad harvest from publishing:**
 
-- a seed that could not reach the hub's published total even if every id
-  resolved — checked with one request before any lookups are made;
+- a seed that would fall short of the hub's published total by more than
+  `maxShortfall` even if every id resolved — checked with one request before
+  any lookups are made;
 - any lookup that neither resolved nor came back absent;
 - three consecutive 403s (our egress is no longer accepted);
 - fewer than half the seeded ids resolving;
@@ -742,8 +751,8 @@ gone.
   `<HUB> TALLY NOT VERIFIED` — treat that run's completeness as unconfirmed.
 
 Discovery problems are warnings, not failures, because discovery is additive:
-`<HUB> DISCOVERY GAP` (more than the window has passed since the hub was last
-covered — it names the date range that was lost), `DISCOVERY INCOMPLETE`,
+`<HUB> DISCOVERY GAP` (more than the window has passed since the last complete
+discovery run — it names the date range that was lost), `DISCOVERY INCOMPLETE`,
 `DISCOVERY FAILED`. **If you see one, the run cannot be treated as complete.**
 
 **Getty is scheduled bi-monthly, not quarterly.** Until its weekly discovery is

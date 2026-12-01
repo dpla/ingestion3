@@ -70,6 +70,11 @@ if command -v flock >/dev/null 2>&1; then
     fi
 fi
 
+# The Scala entry takes `all` in any case; the loops below compare it exactly.
+if [[ "$(printf '%s' "$HUB" | tr '[:upper:]' '[:lower:]')" == "all" ]]; then
+    HUB="all"
+fi
+
 LOG_DIR="$I3_HOME/logs"
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/discover-${HUB}-$(date +%Y%m%d_%H%M%S).log"
@@ -104,10 +109,10 @@ run_entry dpla.ingestion3.entries.ingest.DiscoverIdsEntry \
 # of ids is still ids, and discarding them would put those records back outside
 # the window.
 #
-# Via s3-sync.sh rather than a local `aws s3 sync`: it owns the destination
-# bucket, the OS X junk-file excludes, and resolve_s3_prefix -- the hub-key to
-# S3-prefix mapping (hathi -> hathitrust, tn -> tennessee). Writing the ids under
-# the local directory name would silently misplace any hub whose two names differ.
+# upload_discovery_ids sends the id files first and the complete-run marker only
+# once they have all arrived, so S3 never holds a marker vouching for ids it
+# does not have. It resolves the hub's S3 prefix (hathi -> hathitrust), so ids
+# are not misplaced for a hub whose two names differ.
 if [[ "$SYNC_S3" == "true" ]]; then
     for dir in "$DPLA_DATA"/*/discovery; do
         [[ -d "$dir" ]] || continue
@@ -116,7 +121,7 @@ if [[ "$SYNC_S3" == "true" ]]; then
             continue
         fi
         log_info "Syncing $hub_name discovery ids to S3"
-        if ! "$SCRIPT_DIR/s3-sync.sh" "$hub_name" discovery; then
+        if ! upload_discovery_ids "$hub_name"; then
             log_error "S3 sync failed for $hub_name"
             # The ids exist locally, but EBS is not durable across an instance
             # replacement -- treat an unsynced run as failed so someone retries.
@@ -127,7 +132,8 @@ fi
 
 if [[ $STATUS -ne 0 ]]; then
     summary=$(grep -E "INCOMPLETE|FAILED|did not complete" "$LOG_FILE" | head -5 || true)
-    slack_notify ":warning: *DPLA id discovery failed* (hub: \`$HUB\`, exit $STATUS)\n\`\`\`${summary:-see $LOG_FILE}\`\`\`"
+    slack_notify ":warning: *DPLA id discovery failed* (hub: \`$HUB\`, exit $STATUS)\n\`\`\`${summary:-see $LOG_FILE}\`\`\`" \
+        || log_warn "Could not post the failure to Slack"
     log_error "Discovery finished with errors; see $LOG_FILE"
     exit "$STATUS"
 fi

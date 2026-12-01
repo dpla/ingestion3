@@ -248,7 +248,9 @@ case class Lookup(
 
 /** Settings for [[dpla.ingestion3.harvesters.api.PrimoIdDiscovery]].
   *
-  * Only the view and the base query have to be given. Everything else is either
+  * Only the view, the base query (`harvest.query`) and an API key have to be
+  * given, and a hub that already sets `harvest.apiKey` needs no second key
+  * here. Everything else is either
   * a Primo default or something discovery works out against the tenant on each
   * run -- how deep it may page, which window to ask for, how to slice a result
   * too large to page -- so wiring a new hub onto the id-discovery path is a
@@ -272,7 +274,10 @@ case class Discovery(
     partitionAlphabet: Option[String] = None,
     // The base query restated as facet clauses (several joined by `|,|`), for
     // requests where something else has taken over `q`: a prefix clause while
-    // partitioning a window, and the id clause of every refresh-harvest lookup
+    // partitioning a window, and the id clause of every refresh-harvest lookup.
+    // Needed whenever `harvest.query` narrows the view: without it those
+    // requests see the whole view, and can bank or harvest records the hub
+    // does not publish to DPLA. A query that matches the whole view needs none.
     partitionBaseFacets: Option[String] = None,
     maxPartitionDepth: Option[String] = None,
     restSeconds: Option[String] = None

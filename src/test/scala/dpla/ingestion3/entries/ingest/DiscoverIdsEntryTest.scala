@@ -77,6 +77,36 @@ class DiscoverIdsEntryTest extends AnyFlatSpec with Matchers {
       DiscoverIdsEntry.enabledHubs("/nonexistent/path/to/i3.conf")
   }
 
+  it should "follow a flag set by substitution, as a named run does" in {
+    val conf = writeTempConf(
+      """flags.primo = true
+        |getty.harvest.discovery.enabled = ${flags.primo}
+        |ohio.harvest.discovery.enabled = false
+        |""".stripMargin
+    )
+    try DiscoverIdsEntry.enabledHubs(conf.toString) shouldBe Seq("getty")
+    finally Files.deleteIfExists(conf)
+  }
+
+  it should "leave out a hub whose flag is a typo, without enabling it" in {
+    val conf = writeTempConf(
+      """getty.harvest.discovery.enabled = true
+        |mississippi.harvest.discovery.enabled = ture
+        |""".stripMargin
+    )
+    try DiscoverIdsEntry.enabledHubs(conf.toString) shouldBe Seq("getty")
+    finally Files.deleteIfExists(conf)
+  }
+
+  "isRecognised" should "tell a typo from a plain on or off" in {
+    Seq("true", "YES", " on ", "1", "false", "No", "off", "0", "").foreach { v =>
+      withClue(s"'$v': ")(DiscoverIdsEntry.isRecognised(v) shouldBe true)
+    }
+    Seq("ture", "enabled", "2").foreach { v =>
+      withClue(s"'$v': ")(DiscoverIdsEntry.isRecognised(v) shouldBe false)
+    }
+  }
+
   private def writeTempConf(contents: String): Path = {
     val p = Files.createTempFile("discovery-test", ".conf")
     Files.write(p, contents.getBytes(StandardCharsets.UTF_8))

@@ -942,13 +942,33 @@ is_id_seeded_hub() {
     id_seeded_hubs | grep -qxF -- "$1"
 }
 
-# restore_discovery_ids <hub> — copy the hub's banked ids down from S3. Only
-# ever adds or refreshes local files; nothing local is deleted. A hub with
-# nothing banked in S3 is not an error.
+# The file discovery writes when it has read a hub's whole window. The next run
+# narrows its window to the time since, so it must never be on a box (or in S3)
+# ahead of the id files it vouches for: it always travels after them.
+DISCOVERY_MARKER="_LAST_COMPLETE_RUN"
+
+# restore_discovery_ids <hub> — copy the hub's banked ids down from S3, then the
+# complete-run marker. Only ever adds or refreshes local files; nothing local is
+# deleted. A hub with nothing banked in S3 is not an error. If the ids do not
+# all arrive, the marker on the box is left as it was and 1 is returned.
 restore_discovery_ids() {
-    local hub="$1" dest="$DPLA_DATA/$1/discovery"
+    local hub="$1" dest="$DPLA_DATA/$1/discovery" src
+    src="$(s3_stage_uri "$hub" discovery)"
     mkdir -p "$dest"
-    aws s3 sync "$(s3_stage_uri "$hub" discovery)/" "$dest/" --only-show-errors
+    aws s3 sync "$src/" "$dest/" --exclude "$DISCOVERY_MARKER" --only-show-errors || return 1
+    aws s3 sync "$src/" "$dest/" --exclude "*" --include "$DISCOVERY_MARKER" --only-show-errors
+}
+
+# upload_discovery_ids <hub> — copy the hub's banked ids up to S3, then the
+# complete-run marker. Nothing in S3 is deleted. A hub with no discovery
+# directory is not an error. If the ids do not all arrive, the marker is not
+# sent and 1 is returned.
+upload_discovery_ids() {
+    local hub="$1" src="$DPLA_DATA/$1/discovery" dest
+    [[ -d "$src" ]] || return 0
+    dest="$(s3_stage_uri "$hub" discovery)"
+    aws s3 sync "$src/" "$dest/" --exclude "*" --include "*.ids" --only-show-errors || return 1
+    aws s3 sync "$src/" "$dest/" --exclude "*" --include "$DISCOVERY_MARKER" --only-show-errors
 }
 
 # restore_seed_harvest <hub> — if the box holds no complete harvest for the hub,

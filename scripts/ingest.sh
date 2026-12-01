@@ -346,12 +346,24 @@ Node keys rotate every ~180 days; see scripts/SCRIPTS.md for details."
     fi
 
     SBT_OPTS="-Xmx15g"
+    HARVEST_RC=0
     run_entry dpla.ingestion3.entries.ingest.HarvestEntry \
         --output="$DPLA_DATA" \
         --conf="$HARVEST_CONF" \
         --name="$PROVIDER" \
-        --sparkMaster="$SPARK_MASTER" 2>&1 | tee "$HARVEST_LOG"
+        --sparkMaster="$SPARK_MASTER" 2>&1 | tee "$HARVEST_LOG" || HARVEST_RC=$?
     if [[ "$HARVEST_CONF" != "$I3_CONF" ]]; then rm -f "$HARVEST_CONF"; fi
+
+    # The harvest's own discovery pass may have banked ids, and it banks them
+    # before the lookups that can still fail. Keep S3's copy current whether or
+    # not the harvest went on to succeed: ids left only on this box are lost
+    # with it.
+    if [ "$SKIP_S3_SYNC" != true ] && is_id_seeded_hub "$PROVIDER"; then
+        upload_discovery_ids "$PROVIDER" \
+            || log_warn "Couldn't sync $PROVIDER discovery ids to S3 (continuing)"
+    fi
+    # Leave as the failed harvest would have, for the EXIT trap to report.
+    if [[ $HARVEST_RC -ne 0 ]]; then exit "$HARVEST_RC"; fi
 
     if [ -n "$TAILSCALE_EXIT_NODE" ]; then
         log_info "Clearing Tailscale exit node and stopping tailscaled after $PROVIDER harvest"
@@ -371,11 +383,6 @@ Node keys rotate every ~180 days; see scripts/SCRIPTS.md for details."
         exit 1
     fi
     sync_step_to_s3 harvest "$HARVEST_TS_DIR"
-    # The harvest's own discovery pass may have banked ids; keep S3's copy current.
-    if [ "$SKIP_S3_SYNC" != true ] && [ -d "$DPLA_DATA/$PROVIDER/discovery" ]; then
-        "$SCRIPT_DIR/s3-sync.sh" "$PROVIDER" discovery \
-            || log_warn "Couldn't sync $PROVIDER discovery ids to S3 (continuing)"
-    fi
 
     slack_notify_resilient ":white_check_mark: *$PROVIDER harvest complete* (${HARVEST_RECORD_COUNT} records${_delivery_note}) — starting mapping"
 else

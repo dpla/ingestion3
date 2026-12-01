@@ -760,8 +760,9 @@ test_output_path_convention() {
             continue
         fi
         
-        # Check for the WRONG pattern: OUTPUT="$DPLA_DATA/$PROVIDER"
-        if grep -v '^[[:space:]]*#' "$script_path" | grep -q 'OUTPUT=.*\$DPLA_DATA/\$PROVIDER' 2>/dev/null; then
+        # Check for the WRONG pattern: OUTPUT="$DPLA_DATA/$PROVIDER", or the
+        # same thing handed straight to the entry point as --output=.
+        if grep -v '^[[:space:]]*#' "$script_path" | grep -Eq '(OUTPUT=|--output=).*\$DPLA_DATA/\$\{?(PROVIDER|HUB)' 2>/dev/null; then
             log_fail "Output path: $script has OUTPUT=\$DPLA_DATA/\$PROVIDER (should be \$DPLA_DATA)"
             if [[ "$VERBOSE" == "true" ]]; then
                 grep -n 'OUTPUT=.*\$DPLA_DATA/\$PROVIDER' "$script_path" | head -3 | sed 's/^/  /'

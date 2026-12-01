@@ -66,13 +66,16 @@ import scala.util.{Failure, Success, Try}
   *     result, and a leading-character title prefix. None works everywhere --
   *     `begins_with` is a character prefix on one tenant and a whole-word match
   *     on another; a facet may be multi-valued, truncated, or absent from some
-  *     records -- so a method is used only if its slices add up to what they
-  *     are slicing, and when that sum cannot prove coverage the ids read back
-  *     are counted against the total as well. Each slice that is still too
-  *     large is sliced again, by whatever works for it.
+  *     records -- so a method is believed only on evidence: its slices add
+  *     up to exactly what they are slicing AND share no record between them,
+  *     or the ids read back are at least as many as the total. Adding up is
+  *     not enough alone: two overlapping slices can add up to the total while
+  *     a third record sits in neither. Each slice that is still too large is
+  *     sliced again, by whatever works for it.
   *
-  * A result no method covers is still read as far as it can be, and the run is
-  * reported INCOMPLETE with what was missed. Nothing is truncated silently.
+  * A result no method covers is still read as far as it can be -- every id any
+  * method reached is kept -- and the run is reported INCOMPLETE with what was
+  * missed. Nothing is truncated silently.
   */
 class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
 
@@ -135,10 +138,7 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
     * trusted at all; a partial result is written before any completeness failure
     * is raised, so nothing found is thrown away.
     */
-  def run(
-      now: LocalDateTime = LocalDateTime.now(),
-      coveredSince: Option[LocalDate] = None
-  ): DiscoveryResult = {
+  def run(now: LocalDateTime = LocalDateTime.now()): DiscoveryResult = {
     // Tripwire only -- see the class comment on why this cannot verify anything.
     val corpus = corpusTotal()
     corpus.foreach(t => logger.info(s"$shortName: view reports $t record(s) in total"))
@@ -163,15 +163,12 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
         lastComplete.map(day => s" (last complete run $day)").getOrElse("")
     )
 
-    // The last time the window was fully read. An id file only exists for a
-    // run that found something, so a quiet hub would otherwise look as if
-    // discovery had not run since its last busy week; the marker records every
-    // complete run. `coveredSince` lets a caller that knows of other coverage
-    // -- a harvest that made its own discovery pass -- say so.
-    val lastCovered = latest(
-      Seq(newestIdFile(history).flatMap(idFileDate), lastComplete, coveredSince).flatten
-    )
-    gapWarning(lastCovered, now.toLocalDate, widestWindow(windows).flatMap(windowDays))
+    // Measured from the last COMPLETE run and nothing else. An id file dates a
+    // run that found something, and a harvest dates a run that made a
+    // discovery pass; neither says the window was read to the end, and a
+    // partial run on day 85 must not hide what a run on day 95 can no longer
+    // reach.
+    gapWarning(lastComplete, now.toLocalDate, widestWindow(windows).flatMap(windowDays))
       .foreach(warning => shout(logger, s"${shortName.toUpperCase} DISCOVERY GAP: $warning"))
 
     val rootSlice = Slice()
@@ -183,8 +180,7 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
     )
     logger.info(s"$shortName: '$window' holds ${root.total} record(s), ceiling is ${cap.ceiling}")
 
-    val shortfalls = mutable.ArrayBuffer.empty[String]
-    val found = collect(window, rootSlice, root, depth = 0, shortfalls)
+    val Collected(found, shortfalls) = collect(window, rootSlice, root, depth = 0)
 
     val fresh = found.diff(known)
     writeIds(fresh.toSeq, now)
@@ -196,7 +192,7 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
       retrieved = found.size,
       fresh = fresh.size,
       corpusTotal = corpus,
-      shortfalls = shortfalls.toSeq
+      shortfalls = shortfalls
     )
 
     logger.info(result.summary)
@@ -264,66 +260,71 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
 
   /** Reads everything under `slice`, slicing it further if it is too large.
     *
-    * Returns the distinct ids found. Anything that stops the slice being read
-    * in full is added to `shortfalls` -- never thrown away quietly.
+    * Returns the distinct ids found, and everything that stopped the slice
+    * being read in full. The two are returned together and belong to this
+    * call alone: a slicing method that falls short is set aside without its
+    * failures outliving it, so a later method that does cover the slice
+    * leaves the run complete.
     */
-  private def collect(
-      window: String,
-      slice: Slice,
-      probed: Probe,
-      depth: Int,
-      shortfalls: mutable.ArrayBuffer[String]
-  ): mutable.LinkedHashSet[String] = {
-    val ids = mutable.LinkedHashSet.empty[String]
+  private def collect(window: String, slice: Slice, probed: Probe, depth: Int): Collected = {
     val what = if (slice.isRoot) s"window '$window'" else s"slice ${slice.label}"
 
-    if (probed.total <= cap.ceiling) {
-      val paged = pageAll(window, slice, probed)
-      ids ++= paged.ids
-      if (paged.rows < probed.total)
-        shortfalls += s"$what read ${paged.rows} of ${probed.total} row(s)"
-      return ids
-    }
+    if (probed.total <= cap.ceiling) return readSlice(window, slice, probed, what)
 
-    if (depth >= maxDepth || requests >= MaxRequests) {
+    val spent = s"the run's budget of $MaxRequests requests is spent"
+    if (depth >= maxDepth || budgetSpent) {
       // Read what one query can reach rather than nothing at all.
-      ids ++= pageAll(window, slice, probed).ids
-      val why =
-        if (depth >= maxDepth) s"depth $maxDepth reached"
-        else s"the run's budget of $MaxRequests requests is spent"
-      shortfalls += s"$what holds ${probed.total}, above the ${cap.ceiling} ceiling, and was " +
-        s"not sliced further ($why); read ${ids.size} of it"
-      return ids
+      val read = readSlice(window, slice, probed, what)
+      val why = if (depth >= maxDepth) s"depth $maxDepth reached" else spent
+      return Collected(
+        read.ids,
+        read.shortfalls :+ (s"$what holds ${probed.total}, above the ${cap.ceiling} ceiling, and was " +
+          s"not sliced further ($why); read ${read.ids.size} of it")
+      )
     }
 
-    // Try each way of slicing until one is shown to cover the slice.
+    // Try each way of slicing until one is shown to cover the slice. Ids are
+    // kept from every method tried; shortfalls only from the one relied on.
+    val ids = mutable.LinkedHashSet.empty[String]
+    def readChildren(attempt: Attempt): (Seq[collection.Set[String]], Seq[String]) = {
+      val read = attempt.children.map { case (child, p) => collect(window, child, p, depth + 1) }
+      read.foreach(ids ++= _.ids)
+      (read.map(_.ids), read.flatMap(_.shortfalls))
+    }
     var best: Option[Attempt] = None
-    var covered = false
+    var bestProblems: Option[Seq[String]] = None // set once `best` has been read
     val methods = slicingMethods(slice, probed, cap.ceiling, facetName, alphabet)
       .sortBy(m => unreliable.contains(m.kind)) // stable: known failures go last
       .iterator
-    while (!covered && methods.hasNext) {
+    while (!budgetSpent && methods.hasNext) {
       val method = methods.next()
-      val children = probeChildren(window, slice, method, probed.total)
-      val attempt = Attempt(method, children)
-      if (best.forall(_.sum < attempt.sum)) best = Some(attempt)
+      val attempt = Attempt(method, probeChildren(window, slice, method, probed.total))
+      val better = best.forall(_.sum < attempt.sum)
+      if (better) {
+        best = Some(attempt)
+        bestProblems = None
+      }
 
       if (attempt.sum >= probed.total) {
         logger.info(
           s"$shortName: $what holds ${probed.total}; slicing by ${method.describe} " +
-            s"(${children.size} slice(s), ${attempt.sum} row(s))"
+            s"(${attempt.children.size} slice(s), ${attempt.sum} row(s))"
         )
-        children.foreach { case (child, p) => ids ++= collect(window, child, p, depth + 1, shortfalls) }
-        // Slices that add up exactly are taken as a partition. A larger sum
-        // means they overlap, and overlap can hide a gap -- records the method
-        // does not reach at all -- so count what actually came back.
-        covered = attempt.sum == probed.total || ids.size >= probed.total
-        if (!covered) unreliable += method.kind
-        if (!covered)
-          logger.info(
-            s"$shortName: ${method.describe} returned ${ids.size} of ${probed.total} for $what; " +
-              s"trying another method"
-          )
+        val (childIds, problems) = readChildren(attempt)
+        // As many distinct ids as the slice has rows: everything is in hand,
+        // whatever any one method left unread.
+        if (ids.size >= probed.total) return Collected(ids, Seq.empty)
+        // The right split. If one of its slices could not be read in full,
+        // cutting THIS slice another way will not read it either -- that
+        // would only spend the budget re-reading the rest -- so the problem
+        // goes up as it is.
+        if (partitions(probed.total, attempt.sum, childIds)) return Collected(ids, problems)
+        unreliable += method.kind
+        if (better) bestProblems = Some(problems)
+        logger.info(
+          s"$shortName: ${method.describe} was not shown to cover $what " +
+            s"(${ids.size} id(s) so far of ${probed.total} row(s)); trying another method"
+        )
       } else {
         unreliable += method.kind
         logger.info(
@@ -333,21 +334,38 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
       }
     }
 
-    if (!covered) {
-      // Nothing proved coverage. Keep whatever was read; if nothing was, read
-      // the best partial split so the run still banks what it can reach.
-      if (ids.isEmpty) best match {
-        case Some(attempt) =>
-          attempt.children.foreach { case (child, p) =>
-            ids ++= collect(window, child, p, depth + 1, shortfalls)
-          }
-        case None => ids ++= pageAll(window, slice, probed).ids
-      }
-      val tried = best.map(a => s"best was ${a.method.describe}").getOrElse("no method applied")
-      shortfalls += s"$what holds ${probed.total} and no way of slicing it was shown to cover it " +
-        s"($tried); read ${ids.size}"
-    }
-    ids
+    // Nothing proved coverage. Keep whatever was read; if the best split was
+    // only probed, read it, so the run still banks what it can reach.
+    val problems = bestProblems.getOrElse(best match {
+      case Some(attempt) => readChildren(attempt)._2
+      case None =>
+        val read = readSlice(window, slice, probed, what)
+        ids ++= read.ids
+        read.shortfalls
+    })
+    val tried = best.map(a => s"best was ${a.method.describe}").getOrElse("no method applied")
+    val budget = if (budgetSpent) s"; $spent" else ""
+    Collected(
+      ids,
+      problems :+ (s"$what holds ${probed.total} and no way of slicing it was shown to cover it " +
+        s"($tried$budget); read ${ids.size}")
+    )
+  }
+
+  private def budgetSpent: Boolean = requests >= MaxRequests
+
+  /** Pages one slice that fits under the ceiling (or as much of one that does
+    * not as a single query reaches), reporting anything left unread.
+    */
+  private def readSlice(window: String, slice: Slice, probed: Probe, what: String): Collected = {
+    val paged = pageAll(window, slice, probed)
+    val problems = Seq(
+      paged.failure.map(f => s"$what: $f"),
+      Option.when(paged.rows < probed.total)(s"$what read ${paged.rows} of ${probed.total} row(s)"),
+      // A row with no id is a record that was listed and could not be banked.
+      Option.when(paged.unidentified > 0)(s"$what returned ${paged.unidentified} row(s) with no record id")
+    ).flatten
+    Collected(mutable.LinkedHashSet.from(paged.ids), problems)
   }
 
   /** Probes the slices a method would cut `slice` into. Empty slices are
@@ -356,7 +374,9 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
     * A title-prefix split stops as soon as its slices account for the parent:
     * every remaining character can then only return nothing, and each costs a
     * request and a pause. Facet slices are few and are all read, because their
-    * sum is what the caller judges them by.
+    * sum is what the caller judges them by. Either stops when the run's
+    * request budget is spent; the short sum that leaves is read by the caller
+    * as the method not covering the slice.
     */
   private def probeChildren(
       window: String,
@@ -368,7 +388,7 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
     var sum = 0
     val stopEarly = method == ByTitlePrefix
     val children = method.children(slice, alphabet).iterator
-    while (children.hasNext && !(stopEarly && sum >= parentTotal)) {
+    while (children.hasNext && !budgetSpent && !(stopEarly && sum >= parentTotal)) {
       val child = children.next()
       probe(window, child).filter(_.total > 0).foreach { p =>
         sum += p.total
@@ -381,16 +401,26 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
   /** Pages one slice as far as the tenant allows, continuing from the page the
     * probe already fetched.
     *
-    * Returns distinct ids and the number of result rows seen. The two differ:
+    * Returns distinct ids and how far into the result it read. The two differ:
     * Primo groups related holdings, so one record can occupy several rows and
     * `info.total` counts rows, not distinct records. Completeness is therefore
     * measured in rows -- a slice where every row was read is complete even
     * though it yielded fewer ids than `info.total`.
+    *
+    * Rows are counted as the deepest position reached, not as rows returned:
+    * the last page is clamped to the ceiling and can repeat the page before
+    * it, and repeated rows are not progress.
+    *
+    * A page that fails ends the read without discarding the pages before it.
+    * The ids already in hand are returned with the failure, so they are banked
+    * and the slice is reported unfinished.
     */
   private def pageAll(window: String, slice: Slice, probed: Probe): PagedSlice = {
     val ids = mutable.LinkedHashSet.empty[String]
     ids ++= probed.ids
     var rows = probed.rows
+    var unidentified = probed.unidentified
+    var failure: Option[String] = None
 
     // More to read while the last page was full and the tenant's own count has
     // not been reached -- the second test saves a request that could only come
@@ -403,26 +433,22 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
     // predecessor, and a cursor that stops advancing while the page stays full
     // re-issues one request at the partner forever.
     val remaining = pageOffsets(cap.pageLimit, cap.maxOffset).drop(1).iterator
-    while (more(lastPage) && remaining.hasNext) {
+    while (failure.isEmpty && more(lastPage) && remaining.hasNext) {
       val offset = remaining.next()
       val url = tenant.searchUrl(qFor(slice), facetsFor(window, slice), offset, cap.pageLimit)
       Try(parse(get(url))) match {
         case Success(json) =>
           val docs = docsOf(json)
           lastPage = docs.size
-          rows += docs.size
+          rows = math.max(rows, offset + docs.size)
+          unidentified += unidentifiedIn(docs)
           ids ++= idsFrom(docs)
         case Failure(e) =>
-          throw new RuntimeException(
-            s"$shortName: paging failed at offset $offset for ${slice.label} " +
-              s"(${messageOf(e)}). Stopping rather than writing a partial slice " +
-              s"that would look complete.",
-            e
-          )
+          failure = Some(s"paging failed at offset $offset (${messageOf(e)})")
       }
       Thread.sleep(restMillis)
     }
-    PagedSlice(ids.toSeq, rows)
+    PagedSlice(ids.toSeq, rows, unidentified, failure)
   }
 
   /** Counts a slice and fetches its first page in one request.
@@ -439,7 +465,9 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
         // Keep the ids and the row count, not the documents: a deep split
         // holds one probe per slice, and a page of PNX is large.
         val docs = docsOf(json)
-        totalOf(json).map(total => Probe(total, idsFrom(docs), docs.size, facetCountsOf(json)))
+        totalOf(json).map(total =>
+          Probe(total, idsFrom(docs), docs.size, facetCountsOf(json), unidentifiedIn(docs))
+        )
       case Failure(e) =>
         logger.warn(s"$shortName: probe failed for ${slice.label} (${messageOf(e)})")
         None
@@ -586,7 +614,18 @@ object PrimoTenant {
 /** A slice's row count, the ids and row count of its first page, and the
   * tenant's facet counts for it, all from one request.
   */
-private[api] case class Probe(total: Int, ids: Seq[String], rows: Int, facets: Seq[FacetCount] = Seq.empty)
+private[api] case class Probe(
+    total: Int,
+    ids: Seq[String],
+    rows: Int,
+    facets: Seq[FacetCount] = Seq.empty,
+    unidentified: Int = 0
+)
+
+/** What reading one slice produced: its distinct ids, and everything that
+  * stopped it being read in full.
+  */
+private[api] case class Collected(ids: mutable.LinkedHashSet[String], shortfalls: Seq[String])
 
 /** One facet of a result set, as the tenant reported it: each value and the
   * number of rows carrying it.
@@ -777,6 +816,32 @@ object PrimoIdDiscovery {
     }
   }
 
+  /** Whether slices that were read back divide what they slice with nothing
+    * left over.
+    *
+    * Their counts adding up to the parent's is necessary and not sufficient:
+    * slices `[A,B,C]` and `[C,D,E]` add up to six while `F` is in neither. So
+    * the sum is believed only when the slices also share no id -- a partition
+    * that adds up has nowhere to hide a missing record. Slices that overlap
+    * prove nothing by their counts; the caller can still accept them on the
+    * ids themselves, when as many distinct ids came back as the parent has
+    * rows.
+    *
+    * @param parentTotal rows the parent reports
+    * @param childSum    rows the slices report between them
+    * @param childIds    the distinct ids read from each slice
+    */
+  def partitions(parentTotal: Int, childSum: Int, childIds: Seq[collection.Set[String]]): Boolean =
+    childSum == parentTotal &&
+      childIds.map(_.size).sum == childIds.foldLeft(Set.empty[String])(_ ++ _).size
+
+  /** Values a config flag may take to mean on, and to mean off. */
+  val OnValues = Set("true", "yes", "on", "1")
+  val OffValues = Set("false", "no", "off", "0", "")
+
+  /** True only for a flag that is plainly on; unset, off or a typo is off. */
+  def isOn(raw: Option[String]): Boolean = raw.map(_.trim.toLowerCase).exists(OnValues)
+
   /** A facet with more values than this is not sliced by: each value is a
     * request, and a list that long is usually a truncated top-N anyway.
     */
@@ -867,10 +932,6 @@ object PrimoIdDiscovery {
   def parseLastRun(raw: String): Option[LocalDateTime] =
     Try(LocalDateTime.parse(Option(raw).getOrElse("").trim, FileTimestamp)).toOption
 
-  /** The most recent of some dates, if there are any. */
-  def latest(dates: Seq[LocalDate]): Option[LocalDate] =
-    dates.maxByOption(_.toEpochDay)
-
   /** Multiple facet clauses are joined by `|,|`, not `&` or a bare comma. */
   val FacetJoin = "|,|"
 
@@ -888,10 +949,13 @@ object PrimoIdDiscovery {
   def idsFrom(docs: Seq[JValue]): Seq[String] =
     docs.flatMap(recordIdOf).distinct
 
+  /** Rows of a page that carry no usable record id. Such a row was listed by
+    * the tenant and cannot be banked, so it is a shortfall, not a row read.
+    */
+  def unidentifiedIn(docs: Seq[JValue]): Int = docs.count(recordIdOf(_).isEmpty)
+
   val FileTimestamp: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
-
-  private val IdFileStamp = ("""^(\d{8})_\d{6}""" + java.util.regex.Pattern.quote(IdFileSuffix) + "$").r
 
   /** Splits a comma-delimited config value, trimming and dropping blanks. */
   def splitList(raw: String): Seq[String] =
@@ -962,19 +1026,36 @@ object PrimoIdDiscovery {
   def messageOf(e: Throwable): String =
     Option(e.getMessage).getOrElse(e.toString).replaceAll("(?i)(apikey=)[^&\\s]+", "$1REDACTED")
 
-  /** The `docs` array of a Primo search response. */
-  def docsOf(json: JValue): List[JValue] = json \ "docs" match {
-    case JArray(docs) => docs
-    case _            => Nil
+  /** The `docs` array of a Primo search response; empty when there is none. */
+  def docsOf(json: JValue): List[JValue] = answeredDocs(json).getOrElse(Nil)
+
+  /** The records a response lists, or `None` when it does not say.
+    *
+    * An empty `docs` array is the tenant saying nothing matched, and so is a
+    * count of zero with no array. A 200 that carries neither is not an answer
+    * at all -- a gateway's error page, a truncated body -- and a caller
+    * deciding whether a record still exists must not read it as "gone".
+    */
+  def answeredDocs(json: JValue): Option[List[JValue]] = json \ "docs" match {
+    case JArray(docs) => Some(docs)
+    case _            => Option.when(totalOf(json).contains(0))(Nil)
   }
 
-  /** `info.total` -- the hub's own count for a query, independent of paging. */
-  def totalOf(json: JValue): Option[Int] = json \ "info" \ "total" match {
-    case JInt(n)    => Try(n.toInt).toOption
-    case JLong(n)   => Try(n.toInt).toOption
-    case JDouble(n) => Try(n.toInt).toOption
-    case JString(s)                    => Try(s.trim.toInt).toOption
-    case _                             => None
+  /** `info.total` -- the hub's own count for a query, independent of paging.
+    *
+    * Only a whole, non-negative number that fits an `Int` is a count. Anything
+    * else -- `-1`, `12.5`, a number past `Int.MaxValue` -- is unreadable, and
+    * is reported as such and not truncated into something that looks like one.
+    */
+  def totalOf(json: JValue): Option[Int] = {
+    val exact: Option[BigInt] = json \ "info" \ "total" match {
+      case JInt(n)    => Some(n)
+      case JLong(n)   => Some(BigInt(n))
+      case JDouble(n) => Option.when(n.isWhole)(BigDecimal(n).toBigInt)
+      case JString(s) => Try(BigInt(s.trim)).toOption
+      case _          => None
+    }
+    exact.filter(n => n >= 0 && n.isValidInt).map(_.toInt)
   }
 
   /** Extracts a record id as a plain string.
@@ -1001,22 +1082,6 @@ object PrimoIdDiscovery {
       .filter(l => l.nonEmpty && !l.startsWith("#"))
       .toSeq
       .distinct
-
-  /** Newest id file in a listing. The timestamp is fixed-width and zero-padded,
-    * so lexical order is chronological order.
-    */
-  def newestIdFile(names: Seq[String]): Option[String] =
-    Option(names).getOrElse(Seq.empty).filter(n => IdFileStamp.pattern.matcher(n).matches()) match {
-      case Nil     => None
-      case matches => Some(matches.max)
-    }
-
-  def idFileDate(name: String): Option[LocalDate] =
-    IdFileStamp
-      .findFirstMatchIn(Option(name).getOrElse(""))
-      .flatMap(m =>
-        Try(LocalDate.parse(m.group(1), DateTimeFormatter.BASIC_ISO_DATE)).toOption
-      )
 
   /** Warns when more time has passed since the last discovery than the window
     * covers, because records added in the uncovered span are in neither the
@@ -1050,8 +1115,16 @@ object PrimoIdDiscovery {
 /** One paged query: the distinct ids it yielded, and how many result rows it
   * read. Rows are what `info.total` counts, so rows are what completeness is
   * measured against.
+  *
+  * @param unidentified rows that carried no usable record id
+  * @param failure      why paging stopped early, if it did
   */
-private[api] case class PagedSlice(ids: Seq[String], rows: Int)
+private[api] case class PagedSlice(
+    ids: Seq[String],
+    rows: Int,
+    unidentified: Int = 0,
+    failure: Option[String] = None
+)
 
 /** What a discovery run found, and anything that stops it being complete. */
 case class DiscoveryResult(

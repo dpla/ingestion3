@@ -1,10 +1,9 @@
 package dpla.ingestion3.harvesters.api
 
 import dpla.ingestion3.confs.{Discovery, Harvest, Lookup, i3Conf}
+import dpla.ingestion3.utils.Utils
 import org.json4s.jackson.JsonMethods.parse
 import org.scalatest.flatspec.AnyFlatSpec
-
-import java.time.LocalDate
 
 /** Unit tests for the pure parts of [[PrimoRefreshHarvester]].
   *
@@ -134,6 +133,10 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
       assertThrows[RuntimeException](settingsFrom("x", confOf(lookup = bad)))
     }
     assertThrows[RuntimeException](settingsFrom("x", confOf(sleep = Some("-1"))))
+    // Either would have every worker sleep for ever after its first lookup.
+    assertThrows[RuntimeException](settingsFrom("x", confOf(sleep = Some("Infinity"))))
+    assertThrows[RuntimeException](settingsFrom("x", confOf(sleep = Some("NaN"))))
+    assertThrows[RuntimeException](settingsFrom("x", confOf(lookup = Lookup(maxShortfall = Some("NaN")))))
   }
 
   // ── lookup forms ───────────────────────────────────────────────────────────
@@ -251,14 +254,22 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     assert(selectRecord(Seq.empty, "A", byBareNumber) === Gone)
   }
 
-  it should "not call a record gone because other records came back instead" in {
-    // Gone drops the id from every future seed. Being wrong about that is a
-    // permanent, silent loss, so an ambiguous answer has to fail the run --
+  it should "not call a record gone when a full page of other records came back" in {
+    // Gone drops the id from every future seed. A full page may have the
+    // record behind it, so the answer is ambiguous and has to fail the run --
     // and asking again would change nothing, so it is not a retryable failure.
-    val outcome = selectRecord(Seq(doc("X"), doc("Y")), "A", byBareNumber)
+    val fullPage = (1 to byBareNumber.limit).map(i => doc(s"X$i"))
+    val outcome = selectRecord(fullPage, "A", byBareNumber)
     assert(outcome.isInstanceOf[Mismatch])
     assert(!outcome.isInstanceOf[LookupFailed])
-    assert(outcome.asInstanceOf[Mismatch].message.contains("X"))
+    assert(outcome.asInstanceOf[Mismatch].message.contains("X1"))
+  }
+
+  it should "call it gone when every match was seen and none is the record" in {
+    // Fewer rows than asked for is the whole result. A withdrawn id whose
+    // digits other records mention must not fail every harvest from then on.
+    assert(selectRecord(Seq(doc("X"), doc("Y")), "A", byBareNumber) === Gone)
+    assert(selectRecord(Seq(parse("""{"pnx":{"control":{}}}""")), "A", byBareNumber) === Gone)
   }
 
   it should "trust the record-id index even when the record reports another id" in {
@@ -273,7 +284,6 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     // row can still hand back the wrong record.
     val keywordOneRow = LookupForm("any,contains,{id}", limit = 1)
     assert(selectRecord(Seq(doc("OTHER")), "A", keywordOneRow).isInstanceOf[Mismatch])
-    assert(selectRecord(Seq(parse("""{"pnx":{"control":{}}}""")), "A", byBareNumber).isInstanceOf[Mismatch])
   }
 
   // ── newestHarvest ──────────────────────────────────────────────────────────
@@ -321,36 +331,38 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     assert(newestHarvest(null, "getty") === None)
   }
 
-  // ── discovery gap ──────────────────────────────────────────────────────────
+  // ── afterFallbacks ─────────────────────────────────────────────────────────
 
-  private val seed =
-    "s3://dpla-master-dataset/getty/harvest/20260912_213156-getty-OriginalRecord.avro"
-
-  "previousHarvestDate" should "read the date out of an activity path" in {
-    assert(previousHarvestDate(seed) === Some(LocalDate.of(2026, 9, 12)))
+  "afterFallbacks" should "take the first fallback that returns the record" in {
+    val looked = afterFallbacks(Iterator(Gone, Retrieved(doc("A")), LookupFailed("never asked")))
+    assert(looked === Looked(Retrieved(doc("A")), viaFallback = true))
   }
 
-  it should "handle a local path" in {
-    assert(
-      previousHarvestDate("/home/ec2-user/data/getty/harvest/20210208_122635-getty-OriginalRecord.avro")
-        === Some(LocalDate.of(2021, 2, 8))
-    )
+  it should "ask nothing further once the record is found" in {
+    var asked = 0
+    afterFallbacks(Iterator.tabulate(3) { i => asked += 1; if (i == 0) Retrieved(doc("A")) else Gone })
+    assert(asked === 1)
   }
 
-  it should "take the harvest timestamp, not an earlier path segment" in {
-    // A data root can itself contain something timestamp-shaped; the activity
-    // directory is the last one, and picking the wrong one dates the harvest
-    // wrongly and silences the gap warning.
-    assert(
-      previousHarvestDate("/backup/20200101_000000-old/getty/harvest/20260912_213156-getty-OriginalRecord.avro")
-        === Some(LocalDate.of(2026, 9, 12))
-    )
+  it should "call an id gone only when every form says so" in {
+    assert(afterFallbacks(Iterator(Gone, Gone)) === Looked(Gone))
+    assert(afterFallbacks(Iterator.empty) === Looked(Gone))
   }
 
-  it should "return None for a path with no timestamp" in {
-    assert(previousHarvestDate("/home/ec2-user/getty/ids.txt") === None)
-    assert(previousHarvestDate("") === None)
-    assert(previousHarvestDate(null) === None)
+  it should "not call an id gone when a fallback never answered" in {
+    // The record may be exactly where the failed form would have looked.
+    assert(afterFallbacks(Iterator(LookupFailed("timeout"), Gone)) === Looked(LookupFailed("timeout")))
+    assert(afterFallbacks(Iterator(Gone, Forbidden("403"))) === Looked(Forbidden("403")))
+  }
+
+  it should "still find the record after a fallback that failed" in {
+    assert(afterFallbacks(Iterator(LookupFailed("timeout"), Retrieved(doc("A")))) ===
+      Looked(Retrieved(doc("A")), viaFallback = true))
+  }
+
+  it should "not hold the harvest over a keyword search that matched other records" in {
+    // What a keyword search for a withdrawn id's digits returns; nothing to retry.
+    assert(afterFallbacks(Iterator(Mismatch("3 other records"), Gone)) === Looked(Gone))
   }
 
   // ── isForbidden ────────────────────────────────────────────────────────────
@@ -361,8 +373,17 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     assert(isForbidden("Unsuccessful request: https://x/search?q=rid%2Cexact%2CGETTY_ROSETTAIE1\nCode: 403\nMessage: FORBIDDEN"))
   }
 
+  it should "not read a refusal out of the request URL" in {
+    // An id that spells the word, on a request that failed for another reason.
+    assert(!isForbidden("Unsuccessful request: https://x/search?q=rid%2Cexact%2CGETTY_FORBIDDEN_1\nCode: 500\nMessage: boom"))
+    assert(!isForbidden("Unsuccessful request: https://x/search?q=any%2Ccontains%2Cnot+allowed\nCode: 502\nMessage: bad gateway"))
+    // Nor out of an error page's wording, when the status says otherwise.
+    assert(!isForbidden("Unsuccessful request: https://x/search?q=a\nCode: 500\nMessage: method not allowed"))
+  }
+
   it should "recognise the gateway refusing our egress" in {
     assert(isForbidden("Code: 403 Message: FORBIDDEN"))
+    assert(isForbidden("Unsuccessful request: https://x/search?q=a\nCode: 403\nMessage: denied"))
     assert(isForbidden("HTTP requests from IP address 52.2.32.179 are not allowed"))
     assert(isForbidden("forbidden"))
   }
@@ -453,8 +474,9 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
 
   it should "state both counts and the gap in its message" in {
     val message = tallyCheck(Some(101478L), 101417L).message
-    assert(message.contains("101,417"))
-    assert(message.contains("101,478"))
+    // Formatted as the message formats them: the separator is the JVM's locale's.
+    assert(message.contains(Utils.formatNumber(101417L)))
+    assert(message.contains(Utils.formatNumber(101478L)))
     assert(message.contains("61"))
   }
 

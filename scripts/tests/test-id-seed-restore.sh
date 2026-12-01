@@ -2,7 +2,7 @@
 #
 # test-id-seed-restore.sh - Verify the common.sh helpers that keep an id-seeded
 # hub's seed durable: id_seeded_hubs, is_id_seeded_hub,
-# restore_discovery_ids and restore_seed_harvest.
+# restore_discovery_ids, upload_discovery_ids and restore_seed_harvest.
 #
 # Stubs aws with a fake that maps s3://bucket/key to a local directory, so no
 # AWS calls are made. I3_HOME points at an empty temp dir so the repo's .env is
@@ -31,7 +31,12 @@ fail() { echo "[FAIL] $1"; FAIL=$((FAIL + 1)); }
 
 # ---------------------------------------------------------------------------
 # Fake aws: s3 ls --recursive, s3 sync and s3 cp in either direction.
-# FAKE_S3 is the "bucket root"; AWS_FAIL_LS / AWS_FAIL_SYNC force errors.
+# FAKE_S3 is the "bucket root"; AWS_FAIL_LS / AWS_FAIL_SYNC force errors, and
+# AWS_FAIL_SYNC_IDS=1 fails only a sync that carries id files (any sync but
+# the marker's own). sync honours --exclude
+# and --include in order, as the real one does, and refuses --delete: every
+# caller here is copy-only, and a real --delete would remove files the other
+# side does not have.
 # ---------------------------------------------------------------------------
 cat > "$FAKE_BIN/aws" << 'FAKE'
 #!/usr/bin/env bash
@@ -46,12 +51,21 @@ case "$2" in
        case "$k" in "${3#s3://*/}"*) echo "2026-11-01 00:00:00 0 $k" ;; esac; done)
     ;;
   sync)
-    [ "${AWS_FAIL_SYNC:-0}" = 1 ] && { echo "download failed" >&2; exit 1; }
+    [ "${AWS_FAIL_SYNC:-0}" = 1 ] && { echo "transfer failed" >&2; exit 1; }
+    case " $* " in *" --delete "*) echo "fake aws: --delete is not allowed here" >&2; exit 2 ;; esac
+    case " $* " in *" --include _LAST_COMPLETE_RUN "*) ;; *)
+      [ "${AWS_FAIL_SYNC_IDS:-0}" = 1 ] && { echo "transfer failed" >&2; exit 1; } ;; esac
     src=$(loc "$3"); dst=$(loc "$4"); mkdir -p "$dst"
     [ -d "$src" ] || exit 0          # a prefix with nothing under it is not an error
-    skip=""; case " $* " in *" --exclude _SUCCESS "*) skip=_SUCCESS ;; esac
-    (cd "$src" && find . -type f | while read -r f; do
-       [ -n "$skip" ] && [ "$f" = "./$skip" ] && continue
+    shift 4
+    # keep <file> <filters...>: the last --exclude/--include to match decides
+    keep() { local f=$1 k=1; shift
+      while [ $# -ge 2 ]; do
+        case "$1" in --exclude) [[ $f == $2 ]] && k=0 ;; --include) [[ $f == $2 ]] && k=1 ;; esac
+        shift
+      done; [ "$k" = 1 ]; }
+    (cd "$src" && find . -type f | sed 's|^\./||' | while read -r f; do
+       keep "$f" "$@" || continue
        mkdir -p "$dst/$(dirname "$f")"; cp "$f" "$dst/$f"; done)
     ;;
   cp)
@@ -112,6 +126,33 @@ reset
 call -- restore_discovery_ids mississippi && pass "a hub with nothing banked in S3 is not an error" || fail "a hub with nothing banked in S3 is not an error"
 call AWS_FAIL_SYNC=1 -- restore_discovery_ids getty && fail "a failed download is reported" || pass "a failed download is reported"
 
+MARKER="_LAST_COMPLETE_RUN"
+reset
+mkdir -p "$S3/getty/discovery"; printf 'A\n' > "$S3/getty/discovery/20261101_090000.ids"; echo 20261101_090000 > "$S3/getty/discovery/$MARKER"
+call -- restore_discovery_ids getty && [ -f "$TMP/data/getty/discovery/$MARKER" ] \
+  && pass "the complete-run marker comes down with the ids" || fail "the complete-run marker comes down with the ids"
+reset
+mkdir -p "$S3/getty/discovery"; printf 'A\n' > "$S3/getty/discovery/20261101_090000.ids"; echo 20261101_090000 > "$S3/getty/discovery/$MARKER"
+mkdir -p "$TMP/data/getty/discovery"; echo 20260901_090000 > "$TMP/data/getty/discovery/$MARKER"
+call AWS_FAIL_SYNC_IDS=1 -- restore_discovery_ids getty && fail "ids that do not arrive fail the restore" || pass "ids that do not arrive fail the restore"
+[ "$(cat "$TMP/data/getty/discovery/$MARKER")" = "20260901_090000" ] \
+  && pass "the marker on the box is left alone when the ids did not arrive" || fail "the marker on the box is left alone when the ids did not arrive"
+
+echo "--- 3b. upload_discovery_ids"
+reset
+mkdir -p "$TMP/data/getty/discovery"; printf 'A\n' > "$TMP/data/getty/discovery/20261120_090000.ids"; echo 20261120_090000 > "$TMP/data/getty/discovery/$MARKER"
+mkdir -p "$S3/getty/discovery"; printf 'OLD\n' > "$S3/getty/discovery/20261001_090000.ids"
+call -- upload_discovery_ids getty && pass "upload succeeds" || fail "upload succeeds"
+[ -f "$S3/getty/discovery/20261120_090000.ids" ] && [ -f "$S3/getty/discovery/$MARKER" ] \
+  && pass "ids and the marker reach S3" || fail "ids and the marker reach S3"
+[ -f "$S3/getty/discovery/20261001_090000.ids" ] && pass "ids only in S3 are left alone" || fail "ids only in S3 are left alone"
+reset
+mkdir -p "$TMP/data/getty/discovery"; printf 'A\n' > "$TMP/data/getty/discovery/20261120_090000.ids"; echo 20261120_090000 > "$TMP/data/getty/discovery/$MARKER"
+call AWS_FAIL_SYNC_IDS=1 -- upload_discovery_ids getty && fail "ids that do not upload fail the upload" || pass "ids that do not upload fail the upload"
+[ -f "$S3/getty/discovery/$MARKER" ] && fail "the marker is not sent ahead of its ids" || pass "the marker is not sent ahead of its ids"
+reset
+call -- upload_discovery_ids mississippi && pass "a hub with no discovery directory is not an error" || fail "a hub with no discovery directory is not an error"
+
 echo "--- 4. restore_seed_harvest"
 reset; s3_harvest "$OLD"; s3_harvest "$NEW"
 call -- restore_seed_harvest getty && pass "restores when the box has no harvest" || fail "restores when the box has no harvest"
@@ -120,8 +161,8 @@ call -- restore_seed_harvest getty && pass "restores when the box has no harvest
 [ -d "$TMP/data/getty/harvest/$OLD" ] && fail "older harvests are not downloaded" || pass "older harvests are not downloaded"
 
 reset; s3_harvest "$OLD"; s3_harvest "$NEW" incomplete
-call -- restore_seed_harvest getty >/dev/null 2>&1 || true
-[ -f "$TMP/data/getty/harvest/$OLD/_SUCCESS" ] && [ ! -d "$TMP/data/getty/harvest/$NEW" ] \
+call -- restore_seed_harvest getty >/dev/null 2>&1 \
+  && [ -f "$TMP/data/getty/harvest/$OLD/_SUCCESS" ] && [ ! -d "$TMP/data/getty/harvest/$NEW" ] \
   && pass "an incomplete harvest in S3 is never used as a seed" || fail "an incomplete harvest in S3 is never used as a seed"
 
 reset; s3_harvest "$NEW"
@@ -131,13 +172,13 @@ call -- restore_seed_harvest getty && pass "returns success when a harvest is al
 
 reset; s3_harvest "$NEW"
 mkdir -p "$TMP/data/getty/harvest/20261130_000000-getty-OriginalRecord.avro"   # crashed run, no _SUCCESS
-call -- restore_seed_harvest getty >/dev/null 2>&1 || true
-[ -f "$TMP/data/getty/harvest/$NEW/_SUCCESS" ] && pass "an incomplete local harvest does not count as a seed" || fail "an incomplete local harvest does not count as a seed"
+call -- restore_seed_harvest getty >/dev/null 2>&1 \
+  && [ -f "$TMP/data/getty/harvest/$NEW/_SUCCESS" ] && pass "an incomplete local harvest does not count as a seed" || fail "an incomplete local harvest does not count as a seed"
 
 reset; s3_harvest "$NEW"
 mkdir -p "$TMP/data/getty/harvest/20261201_000000-getty-test-OriginalRecord.avro"; touch "$TMP/data/getty/harvest/20261201_000000-getty-test-OriginalRecord.avro/_SUCCESS"
-call -- restore_seed_harvest getty >/dev/null 2>&1 || true
-[ -f "$TMP/data/getty/harvest/$NEW/_SUCCESS" ] && pass "another hub's harvest on the box does not count as a seed" || fail "another hub's harvest on the box does not count as a seed"
+call -- restore_seed_harvest getty >/dev/null 2>&1 \
+  && [ -f "$TMP/data/getty/harvest/$NEW/_SUCCESS" ] && pass "another hub's harvest on the box does not count as a seed" || fail "another hub's harvest on the box does not count as a seed"
 
 reset; mkdir -p "$S3/getty/harvest/20261201_000000-getty-test-OriginalRecord.avro"; touch "$S3/getty/harvest/20261201_000000-getty-test-OriginalRecord.avro/_SUCCESS"
 call -- restore_seed_harvest getty >/dev/null 2>&1 && fail "another hub's harvest is never restored" || pass "another hub's harvest is never restored"

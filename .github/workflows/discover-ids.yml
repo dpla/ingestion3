@@ -53,9 +53,12 @@ jobs:
           set -euo pipefail
           # `hub` is dispatch input and reaches a shell on the ingest box, so it is
           # checked against a strict character set and nothing else. Fails closed.
+          # It must also start with a letter or digit: quoted or not, discover.sh
+          # reads a leading `-` as an option, and `--help` exits 0 having done
+          # nothing.
           case "$HUB" in
-            "" | *[!a-z0-9_-]* )
-              echo "Refusing to run: hub must match [a-z0-9_-]+ (got '$HUB')" >&2
+            "" | [!a-z0-9]* | *[!a-z0-9_-]* )
+              echo "Refusing to run: hub must match [a-z0-9][a-z0-9_-]* (got '$HUB')" >&2
               exit 1 ;;
           esac
           if [ -z "$INSTANCE_ID" ]; then
@@ -74,11 +77,14 @@ jobs:
         id: send
         run: |
           set -euo pipefail
-          # $HUB has been validated to [a-z0-9_-]+ above, so it cannot break out
-          # of the quoting here. Built with jq rather than string-concatenated JSON
+          # $HUB has been validated to [a-z0-9][a-z0-9_-]* above, so it cannot
+          # break out of the quoting here. Built with jq rather than string-concatenated JSON
           # so the escaping is the tool's problem and not ours.
           params=$(jq -nc --arg hub "$HUB" \
             '{commands: ["sudo -u ec2-user bash -lc " + ("cd /home/ec2-user/ingestion3 && ./scripts/discover.sh " + $hub | @sh)]}')
+          # executionTimeout is what SSM enforces on the box. The wait below
+          # outlasts it, so the wait always ends on a status SSM has settled.
+          params=$(printf '%s' "$params" | jq -c '. + {executionTimeout: ["2700"]}')
           cmd=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name AWS-RunShellScript \
@@ -96,8 +102,9 @@ jobs:
           set -euo pipefail
           cmd="$CMD_ID"
           # Poll the ORIGINAL command id. Firing fresh SSM commands to check on a
-          # run only queues them behind it.
-          for _ in $(seq 1 120); do
+          # run only queues them behind it. 200 polls is 50 minutes: past the
+          # 45-minute executionTimeout, inside the job's 60.
+          for _ in $(seq 1 200); do
             status=$(aws ssm get-command-invocation \
               --command-id "$cmd" \
               --instance-id "$INSTANCE_ID" \
@@ -126,6 +133,13 @@ jobs:
         env:
           RESULT: ${{ steps.wait.outputs.status }}
         run: |
-          echo "Discovery exited $RESULT." >&2
-          echo "discover.sh has already posted the details to Slack." >&2
+          case "$RESULT" in
+            Failed|Cancelled|TimedOut)
+              echo "Discovery ended as $RESULT." >&2
+              echo "discover.sh posts the details to Slack when it fails." >&2 ;;
+            *)
+              # Not a failure of discovery: we stopped watching before SSM settled.
+              echo "Stopped waiting while the command was still '$RESULT'." >&2
+              echo "It may still be running on the ingest box; check the SSM command above." >&2 ;;
+          esac
           exit 1

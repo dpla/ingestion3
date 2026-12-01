@@ -12,10 +12,8 @@ import org.json4s.JsonAST.JValue
 import org.json4s.jackson.JsonMethods.{compact, parse, render}
 
 import java.net.URL
-import java.time.format.DateTimeFormatter
-import java.time.LocalDate
 import java.util.concurrent.atomic.{AtomicInteger, AtomicLong}
-import java.util.concurrent.{ConcurrentLinkedQueue, Executors, TimeUnit}
+import java.util.concurrent.{ConcurrentHashMap, ConcurrentLinkedQueue, Executors, TimeUnit}
 import scala.io.Source
 import scala.util.{Failure, Success, Try, Using}
 
@@ -109,7 +107,7 @@ class PrimoRefreshHarvester(
 ) extends ApiHarvester(shortName, conf)
     with SeedsFromPreviousHarvest {
 
-  import PrimoIdDiscovery.{docsOf, messageOf, parseIdFile, shout, totalOf}
+  import PrimoIdDiscovery.{answeredDocs, messageOf, parseIdFile, recordIdOf, shout, totalOf}
   import PrimoRefreshHarvester._
 
   private val logger = LogManager.getLogger(this.getClass)
@@ -212,7 +210,7 @@ class PrimoRefreshHarvester(
 
     // Discovery first, so anything it finds is looked up in this same run.
     val known = previous.toSet
-    val newIds = discoverAndLoadBanked(previousHarvestDate(seedPath)).filterNot(known)
+    val newIds = discoverAndLoadBanked().filterNot(known)
     val ids = previous ++ newIds
     val total = ids.size
     logger.info(
@@ -240,12 +238,17 @@ class PrimoRefreshHarvester(
     logger.info(s"Looking records up by ${forms.head.describe}")
 
     val found = new AtomicInteger(0)
+    val aliased = new AtomicInteger(0)
     val gone = new AtomicInteger(0)
     val failed = new AtomicInteger(0)
     val byFallback = new AtomicInteger(0)
     val consecutiveForbidden = new AtomicInteger(0)
     val lastLogged = new AtomicLong(0)
     val deadIds = new ConcurrentLinkedQueue[String]()
+    // Records written so far, by the id each reports for itself. Two seeded
+    // ids can be the same record under two names; it is written and counted
+    // once, or the tally would pass on a harvest that is a record short.
+    val written = ConcurrentHashMap.newKeySet[String]()
     @volatile var routeLost: Option[String] = None
 
     // The Avro writer inherited from LocalHarvester is NOT thread-safe, so every
@@ -272,11 +275,19 @@ class PrimoRefreshHarvester(
             lookup(forms, id) match {
               case Looked(Retrieved(doc), viaFallback) =>
                 consecutiveForbidden.set(0)
-                writeLock.synchronized {
-                  saveOutRecords(List(ApiRecord(id, compact(render(doc)))))
+                val self = recordIdOf(doc).getOrElse(id)
+                if (written.add(self)) {
+                  writeLock.synchronized {
+                    saveOutRecords(List(ApiRecord(id, compact(render(doc)))))
+                  }
+                  found.incrementAndGet()
+                  if (viaFallback) byFallback.incrementAndGet()
+                } else {
+                  aliased.incrementAndGet()
+                  logger.warn(
+                    s"$id is another name for $self, which is already held; not written a second time"
+                  )
                 }
-                found.incrementAndGet()
-                if (viaFallback) byFallback.incrementAndGet()
               case Looked(Gone, _) =>
                 consecutiveForbidden.set(0)
                 deadIds.add(id)
@@ -290,7 +301,7 @@ class PrimoRefreshHarvester(
                 failed.incrementAndGet()
                 logger.warn(s"Lookup failed for $id: ${failure.message}")
             }
-            val done = found.get() + gone.get() + failed.get()
+            val done = found.get() + aliased.get() + gone.get() + failed.get()
             if (done - lastLogged.get() >= LogEvery) {
               lastLogged.set(done.toLong)
               logger.info(
@@ -305,7 +316,17 @@ class PrimoRefreshHarvester(
       })
     }
     pool.shutdown()
-    pool.awaitTermination(Long.MaxValue, TimeUnit.NANOSECONDS)
+    try pool.awaitTermination(Long.MaxValue, TimeUnit.NANOSECONDS)
+    catch {
+      case e: InterruptedException =>
+        // The `finally` below closes the writer, and a worker still mid-lookup
+        // would then write to a closed file. Stop them, and wait until they
+        // have stopped, before leaving.
+        pool.shutdownNow()
+        pool.awaitTermination(TimeoutSeconds * 2, TimeUnit.SECONDS)
+        Thread.currentThread().interrupt()
+        throw e
+    }
     futures.foreach(_.get()) // re-raise anything a worker died on
 
     routeLost.foreach { message =>
@@ -321,6 +342,11 @@ class PrimoRefreshHarvester(
         s"${Utils.formatNumber(gone.get().toLong)} gone, ${failed.get()} failed, " +
         s"of ${Utils.formatNumber(total.toLong)} seeded"
     )
+    if (aliased.get() > 0)
+      logger.warn(
+        s"${aliased.get()} seeded id(s) were a second name for a record already held, and " +
+          s"were not written again. They will not be in the next seed."
+      )
     if (byFallback.get() > 0)
       logger.warn(
         s"${byFallback.get()} record(s) did not answer to ${forms.head.describe} and were found " +
@@ -349,10 +375,11 @@ class PrimoRefreshHarvester(
 
     // A seed that mostly fails to resolve means something is wrong upstream, not
     // that the hub withdrew most of its collection. Refuse to publish that.
-    val resolved = found.get().toDouble / total
+    val resolvedIds = found.get() + aliased.get()
+    val resolved = resolvedIds.toDouble / total
     if (resolved < MinResolvedFraction)
       throw new RuntimeException(
-        f"Only ${resolved * 100}%.1f%% of seeded ids resolved (${found.get()} of $total). " +
+        f"Only ${resolved * 100}%.1f%% of seeded ids resolved ($resolvedIds of $total). " +
           f"Expected at least ${MinResolvedFraction * 100}%.0f%%. Refusing to publish a " +
           f"harvest this far below the seed; investigate before re-running."
       )
@@ -385,32 +412,35 @@ class PrimoRefreshHarvester(
     * refresh of everything already held, so a failure is reported loudly and
     * the harvest goes on with the ids on hand.
     *
-    * @param previousHarvest
-    *   date of the seed harvest. That run made its own discovery pass, so it
-    *   bounds the uncovered span even when it found nothing to bank.
+    * The bank is read whatever the pass did. Ids banked by earlier runs are
+    * on disk either way, and a pass that failed part-way has already written
+    * what it reached.
     */
-  private def discoverAndLoadBanked(previousHarvest: Option[LocalDate]): Seq[String] =
+  private def discoverAndLoadBanked(): Seq[String] = {
+    def failed(e: Throwable): Unit = shout(
+      logger,
+      s"$hub DISCOVERY FAILED: ${messageOf(e)}. The refresh goes ahead with the ids already " +
+        s"banked, but records added since the last successful discovery run will be missing from it."
+    )
     dataRoot match {
       case None =>
         shout(logger, s"$hub DISCOVERY NOT RUN: no --output root was supplied, so there is nowhere to read or bank ids.")
         Seq.empty
       case Some(root) =>
-        Try {
-          val discovery = new PrimoIdDiscovery(shortName, conf, root)
-          val result = discovery.run(coveredSince = previousHarvest)
-          if (!result.complete) shout(logger, s"$hub DISCOVERY INCOMPLETE: ${result.summary}")
-          discovery.loadKnownIds(discovery.idFileNames()).toSeq.sorted
-        } match {
-          case Success(ids) => ids
+        Try(new PrimoIdDiscovery(shortName, conf, root)) match {
           case Failure(e) =>
-            shout(
-              logger,
-              s"$hub DISCOVERY FAILED: ${messageOf(e)}. The refresh goes ahead, but records " +
-                s"added since the last successful discovery run will be missing from it."
-            )
+            failed(e)
             Seq.empty
+          case Success(discovery) =>
+            Try(discovery.run()) match {
+              case Success(result) =>
+                if (!result.complete) shout(logger, s"$hub DISCOVERY INCOMPLETE: ${result.summary}")
+              case Failure(e) => failed(e)
+            }
+            discovery.loadKnownIds(discovery.idFileNames()).toSeq.sorted
         }
     }
+  }
 
   /** Looks one record up, falling back to the other lookup forms before
     * believing it is gone.
@@ -425,11 +455,7 @@ class PrimoRefreshHarvester(
     */
   private def lookup(forms: Seq[LookupForm], recordId: String): Looked =
     retrying(forms.head, recordId) match {
-      case Gone =>
-        forms.tail.iterator
-          .map(form => retrying(form, recordId))
-          .collectFirst { case found: Retrieved => Looked(found, viaFallback = true) }
-          .getOrElse(Looked(Gone))
+      case Gone    => afterFallbacks(forms.tail.iterator.map(form => retrying(form, recordId)))
       case outcome => Looked(outcome)
     }
 
@@ -455,8 +481,12 @@ class PrimoRefreshHarvester(
     val outcome = Try(readBody(lookupUrl(tenant, form, recordId))) match {
       case Success(body) =>
         Try(parse(body)) match {
-          case Success(json) => selectRecord(docsOf(json), recordId, form)
-          case Failure(e)    => LookupFailed(s"unparseable response: ${e.getMessage}")
+          case Success(json) =>
+            answeredDocs(json) match {
+              case Some(docs) => selectRecord(docs, recordId, form)
+              case None       => LookupFailed("the response said neither which records matched nor that none did")
+            }
+          case Failure(e) => LookupFailed(s"unparseable response: ${e.getMessage}")
         }
       case Failure(e) =>
         val message = messageOf(e)
@@ -577,9 +607,6 @@ class PrimoRefreshHarvester(
 
 object PrimoRefreshHarvester {
 
-  /** Activity directories are named `YYYYMMDD_HHMMSS-<hub>-<schema>`. */
-  private val ActivityTimestamp = """(\d{8})_\d{6}-""".r
-
   val IdPlaceholder = "{id}"
 
   /** One way of asking a tenant for a single record.
@@ -683,8 +710,6 @@ object PrimoRefreshHarvester {
     def fail(message: String) = throw new RuntimeException(s"$shortName: $message")
     def number[A](raw: Option[String], key: String, default: A)(read: String => A): A =
       PrimoIdDiscovery.number(shortName, raw, key, default)(read)
-    def flag(raw: Option[String]): Boolean =
-      raw.map(_.trim.toLowerCase).exists(Set("true", "yes", "on", "1"))
 
     val limit = number(h.lookup.limit, "lookup.limit", 1)(_.toInt)
     if (limit < 1) fail(s"harvest.lookup.limit must be at least 1 (got $limit)")
@@ -692,7 +717,7 @@ object PrimoRefreshHarvester {
       case Some(query) =>
         if (!query.contains(IdPlaceholder))
           fail(s"harvest.lookup.query must contain $IdPlaceholder (got '$query')")
-        Some(LookupForm(query, digitsOnly = flag(h.lookup.digitsOnly), limit = limit))
+        Some(LookupForm(query, digitsOnly = PrimoIdDiscovery.isOn(h.lookup.digitsOnly), limit = limit))
       case None =>
         // These only describe a pinned query. Alone they would be silently
         // ignored while the harvester picked its own form.
@@ -709,8 +734,10 @@ object PrimoRefreshHarvester {
       maxShortfall = number(h.lookup.maxShortfall, "lookup.maxShortfall", DefaultMaxShortfall)(_.toDouble)
     )
     if (settings.workers < 1) fail(s"harvest.lookup.workers must be at least 1 (got ${settings.workers})")
-    if (settings.restSeconds < 0) fail(s"harvest.sleep must not be negative (got ${settings.restSeconds})")
-    if (settings.maxShortfall < 0 || settings.maxShortfall >= 1)
+    // Compared this way round so NaN fails too: every comparison with it is false.
+    if (!(settings.restSeconds >= 0) || settings.restSeconds.isInfinite)
+      fail(s"harvest.sleep must be a finite number of seconds, zero or more (got ${settings.restSeconds})")
+    if (!(settings.maxShortfall >= 0 && settings.maxShortfall < 1))
       fail(s"harvest.lookup.maxShortfall must be a fraction in [0, 1) (got ${settings.maxShortfall})")
     settings
   }
@@ -731,15 +758,6 @@ object PrimoRefreshHarvester {
       case matches => Some(matches.max)
     }
   }
-
-  /** The date encoded in a harvest activity path, if it has one. */
-  def previousHarvestDate(seedPath: String): Option[LocalDate] =
-    ActivityTimestamp
-      .findAllMatchIn(Option(seedPath).getOrElse(""))
-      .map(_.group(1))
-      .toSeq
-      .lastOption
-      .flatMap(d => Try(LocalDate.parse(d, DateTimeFormatter.BASIC_ISO_DATE)).toOption)
 
   sealed trait TallyOutcome { def message: String }
 
@@ -845,6 +863,33 @@ object PrimoRefreshHarvester {
   def publishedTotalUrl(tenant: PrimoTenant): URL =
     tenant.searchUrl(tenant.baseQuery, Seq.empty, offset = 0, limit = 1)
 
+  /** What to conclude about an id the leading form did not find, from what
+    * the fallback forms said in turn.
+    *
+    * A fallback that returns the record settles it. Otherwise the id is gone
+    * only if no fallback was cut short: one that failed after its retries, or
+    * was refused, never answered, and the record may be exactly where it
+    * would have looked. That is reported as the failure it is, which blocks
+    * publishing, so a transient error cannot retire a live record.
+    *
+    * A [[Mismatch]] from a fallback does not block. It means a keyword search
+    * returned a full page of other records -- what one finds for a withdrawn
+    * id whose digits are common. The form proven on this tenant has already
+    * said the record is absent; holding the harvest for every such id would
+    * fail it on each run, with nothing to retry.
+    *
+    * Lazy: nothing after the form that finds the record is asked.
+    */
+  def afterFallbacks(fallbacks: Iterator[LookupOutcome]): Looked = {
+    var cutShort: Option[LookupOutcome] = None
+    while (fallbacks.hasNext) fallbacks.next() match {
+      case found: Retrieved   => return Looked(found, viaFallback = true)
+      case Gone | _: Mismatch => ()
+      case other              => cutShort = cutShort.orElse(Some(other))
+    }
+    Looked(cutShort.getOrElse(Gone))
+  }
+
   /** Decides what a lookup response says about one record id.
     *
     * No documents at all means this form does not find the record.
@@ -857,36 +902,53 @@ object PrimoRefreshHarvester {
     *
     * Any other form is a keyword search, which can match records that merely
     * mention the id. There the record is taken only if its `recordid` is the
-    * id that was asked for. Documents that are all some OTHER record are a
-    * [[Mismatch]], not gone: the record may be gone, or may sit beyond the rows
-    * requested, and calling it gone would drop a live record from every future
-    * seed.
+    * id that was asked for. What it means when none is depends on whether the
+    * whole result was seen. Fewer rows than were asked for is every match
+    * there is, and the record is not among them: gone, as far as this form can
+    * tell. A full page may have more behind it, so the record may be beyond
+    * the rows requested: that is a [[Mismatch]], and calling it gone could
+    * drop a live record from every future seed.
     */
   def selectRecord(docs: Seq[JValue], recordId: String, form: LookupForm): LookupOutcome =
-    if (docs.isEmpty) Gone
-    else
-      docs.find(doc => PrimoIdDiscovery.recordIdOf(doc).contains(recordId)) match {
-        case Some(doc)            => Retrieved(doc)
-        case None if form.idIndex => Retrieved(docs.head)
-        case None =>
-          val got = docs.flatMap(PrimoIdDiscovery.recordIdOf).take(3).mkString(", ")
-          Mismatch(
-            s"${form.describe} returned ${docs.size} record(s), none with this id (got: $got). " +
-              s"Either it does not select by record id on this tenant, or the record is " +
-              s"beyond the ${form.limit} row(s) requested."
-          )
-      }
+    docs.find(doc => PrimoIdDiscovery.recordIdOf(doc).contains(recordId)) match {
+      case Some(doc)                        => Retrieved(doc)
+      case None if docs.isEmpty             => Gone
+      case None if form.idIndex             => Retrieved(docs.head)
+      case None if docs.size < form.limit   => Gone
+      case None =>
+        val got = docs.flatMap(PrimoIdDiscovery.recordIdOf).take(3).mkString(", ")
+        Mismatch(
+          s"${form.describe} returned ${docs.size} record(s), a full page, none with this id " +
+            s"(got: $got). Either it does not select by record id on this tenant, or the record " +
+            s"is beyond the ${form.limit} row(s) requested."
+        )
+    }
+
+  /** The status line of a failed request as
+    * [[dpla.ingestion3.utils.HttpUtils.execute]] reports it: the URL, then
+    * `Code: <status>`, then `Message: <body>`.
+    */
+  private val ReportedStatus = """(?m)^Code: (\d{3})\b""".r
 
   /** True when an error looks like our egress being refused.
     *
-    * Matches the status as [[PrimoIdDiscovery.readBody]] reports it, not a bare
-    * "403": the message carries the request URL, and record ids contain digits.
+    * Judged by the HTTP status when the error carries one, and by nothing
+    * else: the same message holds the request URL and the response body, and
+    * a record id or an error page that happens to say "forbidden" is not a
+    * refusal. Only an error with no status at all -- one raised before any
+    * response -- is read for the words.
+    *
+    * The gateway also returns 403 for offset overruns, which is a property of
+    * the query and not of our egress. Single-record lookups never set an
+    * offset past 0, so a 403 here really is the route.
     */
   def isForbidden(message: String): Boolean = {
-    val m = Option(message).getOrElse("").toLowerCase
-    // The gateway also returns 403 for offset overruns, which is a property of
-    // the query rather than of our egress. Single-record lookups never set an
-    // offset past 0, so any 403 here really is the route.
-    m.contains("code: 403") || m.contains("forbidden") || m.contains("not allowed")
+    val m = Option(message).getOrElse("")
+    ReportedStatus.findFirstMatchIn(m) match {
+      case Some(status) => status.group(1) == "403"
+      case None =>
+        val text = m.toLowerCase
+        text.contains("forbidden") || text.contains("not allowed")
+    }
   }
 }
