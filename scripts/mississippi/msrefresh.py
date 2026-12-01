@@ -114,11 +114,14 @@ def main():
             doc,status=lookup(rid)
             with lk:
                 st[status]+=1
-                if status=="ok": of.write(json.dumps(doc)+"\n"); df.write(rid+"\n")
-                elif status=="gone": xf.write(rid+"\n"); df.write(rid+"\n")
+                # DONE is what a resumed run trusts, so what it vouches for is
+                # flushed first: a record's document, or an id's place on the
+                # gone list. Stopped in between, the id is simply looked up again.
+                if status=="ok": of.write(json.dumps(doc)+"\n"); of.flush(); df.write(rid+"\n")
+                elif status=="gone": xf.write(rid+"\n"); xf.flush(); df.write(rid+"\n")
                 n=sum(st.values())
                 if n%2000==0:
-                    of.flush(); df.flush(); xf.flush()
+                    df.flush()
                     rate=n/max(1e-9,time.time()-t0)
                     log(f"  {n:,}/{len(todo):,} ok={st['ok']:,} gone={st['gone']:,} "
                         f"err={st['error']} {rate:.1f}/s eta={(len(todo)-n)/max(rate,1e-9)/3600:.1f}h")

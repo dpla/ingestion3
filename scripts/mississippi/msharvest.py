@@ -221,7 +221,7 @@ def harvest(buckets):
         log(f"  resuming with {len(seen):,} records already held")
     work=queue.Queue()
     for b in todo: work.put(b)
-    lock=threading.Lock(); stats={"b":0,"rec":0,"short":0}
+    lock=threading.Lock(); stats={"b":0,"rec":0,"short":0,"over":0}
     out_fh=OUT.open("a"); done_fh=DONE.open("a")
     def worker():
         while True:
@@ -234,9 +234,10 @@ def harvest(buckets):
             for off in OFFSETS:
                 docs,answered,total=fetch_page(pre, off)
                 got.extend(docs)
-                if isinstance(total,int):
-                    if total>CEILING: log(f"  !! '{pre}' now holds {total}, above the {CEILING} one bucket can return")
-                    expected=min(total, CEILING)
+                # A bucket that has grown past the ceiling cannot be read in
+                # full by paging, so it can never meet its own total: it stays
+                # outstanding, and needs the plan rebuilt to split it.
+                if isinstance(total,int): expected=total
                 if not answered or len(docs)<PAGE or len(got)>=expected: break
             with lock:
                 added=0
@@ -245,10 +246,15 @@ def harvest(buckets):
                     if rid and rid not in seen:
                         seen.add(rid); out_fh.write(json.dumps(doc)+"\n"); added+=1
                 stats["b"]+=1; stats["rec"]+=added
-                # Done only when every planned row came back. A short bucket
+                # Done only when every row the bucket holds came back. A short bucket
                 # keeps what it got and stays outstanding, so the next run
                 # reads it again instead of skipping the rows it missed.
-                if len(got) < expected: stats["short"]+=1
+                if len(got) < expected:
+                    stats["short"]+=1
+                    if expected>CEILING:
+                        stats["over"]+=1
+                        log(f"  !! '{pre}' now holds {expected}, above the {CEILING} one bucket can return; "
+                            f"read {len(got)}. Delete plan.json and probed.json to re-plan it.")
                 else: done_fh.write(pre+"\n")
                 if stats["b"] % 50 == 0:
                     out_fh.flush(); done_fh.flush()
@@ -277,6 +283,7 @@ if __name__ == "__main__":
     el=time.time()-t0
     pct = len(seen)/universe*100 if universe else 0
     log(f"DONE {len(seen):,} distinct of {universe:,} ({pct:.2f}%) in {el/60:.0f}m; "
-        f"short buckets={stats['short']}")
+        f"short buckets={stats['short']}, of which over the ceiling={stats['over']}")
     notify(f":checkered_flag: Mississippi harvest finished: *{len(seen):,} of {universe:,}* "
-           f"({pct:.2f}%) in {el/60:.0f}m. Buckets returning fewer than planned: {stats['short']}.")
+           f"({pct:.2f}%) in {el/60:.0f}m. Buckets left outstanding: {stats['short']}"
+           + (f", {stats['over']} of them grown past the ceiling (delete plan.json and probed.json to re-plan)." if stats['over'] else "."))
