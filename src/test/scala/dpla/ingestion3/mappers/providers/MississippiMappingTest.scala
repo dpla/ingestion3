@@ -15,6 +15,19 @@ class MississippiMappingTest extends AnyFlatSpec with BeforeAndAfter {
   val json: Document[JValue] = Document(parse(jsonString))
   val extractor = new MississippiMapping
 
+  // Records from the December 2026 harvest, as harvested.
+  private def record(name: String): Document[JValue] =
+    Document(parse(new FlatFileIO().readFileAsString(s"/$name.json")))
+
+  // Civil War and Reconstruction Governors of Mississippi: no lds02.
+  val cwrgm: Document[JValue] = record("ms_cwrgm")
+  val cwrgmNoHousedStatement: Document[JValue] =
+    record("ms_cwrgm_no_housed_statement")
+  // University of Mississippi eGrove: rights URI inside a link, and a record
+  // whose link did not survive into Primo.
+  val egroveRightsLink: Document[JValue] = record("ms_egrove_rights_link")
+  val egroveNoLink: Document[JValue] = record("ms_egrove_no_link")
+
   it should "use the provider short name when minting DPLA ids" in {
     assert(extractor.useProviderName === true)
   }
@@ -111,6 +124,62 @@ class MississippiMappingTest extends AnyFlatSpec with BeforeAndAfter {
   it should "extract the correct dataProvider" in {
     val expected = Seq("Mississippi State University Libraries.").map(nameOnlyAgent)
     assert(extractor.dataProvider(json) === expected)
+  }
+
+  it should "take the dataProvider from the institution the record says the item is housed at when lds02 is absent" in {
+    val expected =
+      Seq("Mississippi Department of Archives and History.").map(nameOnlyAgent)
+    assert(extractor.dataProvider(cwrgm) === expected)
+  }
+
+  it should "not take a dataProvider from a relation the record does not say the item is housed at" in {
+    // The same name is among this record's relations, and on its link label
+    // and in its publisher, but nothing says what it is to the item.
+    assert(extractor.dataProvider(cwrgmNoHousedStatement) === Seq())
+  }
+
+  it should "prefer lds02 for the dataProvider" in {
+    val expected = Seq("The University of Mississippi").map(nameOnlyAgent)
+    assert(extractor.dataProvider(egroveRightsLink) === expected)
+  }
+
+  it should "extract edmRights from a rights statement that ends with the URI" in {
+    val expected = Seq(URI("http://rightsstatements.org/vocab/NoC-US/1.0/"))
+    assert(extractor.edmRights(cwrgm) === expected)
+  }
+
+  it should "keep the wording beside a rights URI as rights" in {
+    assert(extractor.rights(cwrgm) === Seq("NO COPYRIGHT - UNITED STATES"))
+  }
+
+  it should "extract edmRights from a rights statement that links to the URI" in {
+    val expected = Seq(URI("http://rightsstatements.org/vocab/InC/1.0/"))
+    assert(extractor.edmRights(egroveRightsLink) === expected)
+  }
+
+  it should "keep the whole statement as rights when the URI is inside it" in {
+    val expected = Seq(
+      "<a href=\"http://rightsstatements.org/vocab/InC/1.0/\" title=\"\">In copyright</a>. For permission to duplicate, repost, or otherwise re-use these images, please contact the Blues Archive."
+    )
+    assert(extractor.rights(egroveRightsLink) === expected)
+  }
+
+  it should "extract no edmRights from a statement without a rights URI" in {
+    assert(extractor.edmRights(json) === Seq())
+    assert(extractor.edmRights(egroveNoLink) === Seq())
+  }
+
+  it should "extract isShownAt from the record's link" in {
+    val expected = Seq(
+      "http://cdm17313.contentdm.oclc.org/cdm/ref/collection/mdah/id/10923"
+    ).map(stringOnlyWebResource)
+    assert(extractor.isShownAt(cwrgm) === expected)
+  }
+
+  it should "not build an isShownAt the record does not give" in {
+    // The record's only URL is its thumbnail; the item's page number at
+    // eGrove is not the number in the thumbnail or the OAI identifier.
+    assert(extractor.isShownAt(egroveNoLink) === Seq())
   }
 
 }

@@ -34,9 +34,21 @@ class MississippiMapping
     extractString(unwrap(data) \ "@id")
 
   // OreAggregation
-  override def dataProvider(data: Document[JValue]): ZeroToMany[EdmAgent] =
-    extractStrings(unwrap(data) \ "pnx" \ "display" \ "lds02")
-      .map(nameOnlyAgent)
+
+  /** The contributing institution: `lds02`, or failing that the institution
+    * the record itself says the item is housed at.
+    *
+    * The Civil War and Reconstruction Governors of Mississippi collection has
+    * no `lds02`; its relations carry the pair "Mississippi Department of
+    * Archives and History." and "Item housed at Mississippi Department of
+    * Archives and History.". The name is taken, as written, only when the
+    * second statement is there to say what it is. Nothing is read out of the
+    * link label or the publisher, which name the host and other parties.
+    */
+  override def dataProvider(data: Document[JValue]): ZeroToMany[EdmAgent] = {
+    val named = extractStrings(unwrap(data) \ "pnx" \ "display" \ "lds02")
+    (if (named.nonEmpty) named else housedAt(data)).map(nameOnlyAgent)
+  }
 
   // TODO ask provider to include collection name (e.g. "Canton Data Photographic
   // Collection") in their Primo export — it is displayed on their CDM item pages
@@ -45,8 +57,19 @@ class MississippiMapping
   override def dplaUri(data: Document[JValue]): ZeroToOne[URI] =
     mintDplaItemUri(data)
 
+  /** The rightsstatements.org or Creative Commons URI a rights statement
+    * gives, whether it stands alone ("IN COPYRIGHT;
+    * http://rightsstatements.org/vocab/InC/1.0/") or is the target of a link
+    * in the sentence (`<a href="http://rightsstatements.org/vocab/InC/1.0/">In
+    * copyright</a>. For permission to ...`). Only a URI the statement contains
+    * is used; wording alone is never turned into one. What is found is handed
+    * on as found, for the shared edmRights normalization and validation.
+    */
   override def edmRights(data: Document[JValue]): ZeroToMany[URI] =
-    rightsValues(data).filter(isRightsUri).map(URI)
+    rightsText(data)
+      .flatMap(rightsUriInText.findAllIn(_))
+      .distinct
+      .map(URI)
 
   // Some eGrove records have an empty availabilityLinksUrl; fall back to the
   // URL embedded in pnx.display.identifier ($$Cdcidentifier$$V<url> format).
@@ -172,15 +195,31 @@ class MississippiMapping
       .map(primoIdentifierRegex.replaceAllIn(_, "").trim)
       .filter(_.nonEmpty)
 
+  private val rightsUriInText =
+    """https?://(?:www\.)?(?:rightsstatements\.org|creativecommons\.org)/[^\s"<>;]+""".r
+
+  private val otherRelationship = "$$Cother_relationship$$V"
+  private val housedAtPrefix = "Item housed at "
+
+  /** Relations that another relation of the same record says the item is
+    * housed at. See [[dataProvider]].
+    */
+  private def housedAt(data: Document[JValue]): Seq[String] = {
+    val relations =
+      extractStrings(unwrap(data) \ "pnx" \ "display" \ "relation")
+        .filter(_.startsWith(otherRelationship))
+        .map(_.stripPrefix(otherRelationship).trim)
+    relations.filter(name => relations.contains(housedAtPrefix + name)).distinct
+  }
+
   private def isRightsUri(v: String): Boolean =
-    v.startsWith("http://rightsstatements.org") ||
-      v.startsWith("https://rightsstatements.org") ||
-      v.startsWith("http://creativecommons.org") ||
-      v.startsWith("https://creativecommons.org")
+    rightsUriInText.pattern.matcher(v).lookingAt()
+
+  private def rightsText(data: Document[JValue]): Seq[String] =
+    extractStrings(unwrap(data) \ "pnx" \ "display" \ "rights")
 
   private def rightsValues(data: Document[JValue]): Seq[String] =
-    extractStrings(unwrap(data) \ "pnx" \ "display" \ "rights")
-      .flatMap(_.splitAtDelimiter(";"))
+    rightsText(data).flatMap(_.splitAtDelimiter(";"))
 
   def agent: EdmAgent = EdmAgent(
     name = Some("Mississippi Digital Library"),
