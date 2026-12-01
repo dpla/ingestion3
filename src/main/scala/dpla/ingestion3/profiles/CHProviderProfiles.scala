@@ -67,11 +67,9 @@ class FlProfile extends JsonProfile {
 /** J. Paul Getty Trust.
   *
   * Harvested by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]], which
-  * looks up known record ids one at a time. The offset-paging
-  * [[dpla.ingestion3.harvesters.api.GettyHarvester]] is retained but NOT wired
-  * up: Primo caps any single query at offset<=1999, so it returns ~2,000 of
-  * ~101,400 records and reports success. Re-point this at GettyHarvester only if
-  * Ex Libris lifts that cap.
+  * looks up known record ids one at a time. Paging by offset cannot work here:
+  * one query reaches at most ~2,999 of Getty's ~101,400 records, and Ex Libris
+  * has said that cap will not be lifted.
   */
 class GettyProfile extends JsonProfile {
   type Mapping = GettyMapping
@@ -233,11 +231,9 @@ class MiProfile extends XmlProfile {
 
 /** Mississippi Hub.
   *
-  * Harvested by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]]. The
-  * offset-paging [[dpla.ingestion3.harvesters.api.MississippiHarvester]] is
-  * retained but NOT wired up: the hub's API key is served on Primo's guest
-  * tier, which refuses `offset + limit > 500`, so it stops after ~500 of
-  * ~138,800 records without failing.
+  * Harvested by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]].
+  * Paging by offset cannot work here: the hub's API key is served on Primo's
+  * guest tier, which refuses `offset + limit > 500`.
   */
 class MississippiProfile extends JsonProfile {
   type Mapping = MississippiMapping
