@@ -29,12 +29,10 @@ trait Mapping[T] {
   def intermediateProvider(data: Document[T]): ZeroToOne[EdmAgent] = None
 
   def isShownAt(data: Document[T]): ZeroToMany[EdmWebResource] = Seq()
-  def `object`(data: Document[T]): ZeroToMany[EdmWebResource] =
-    Seq() // full size image
   def preview(data: Document[T]): ZeroToMany[EdmWebResource] =
     Seq() // thumbnail
   def mediaMaster(data: Document[T]): ZeroToMany[EdmWebResource] =
-    Seq() // master media, ignore `object`
+    Seq() // full-size / master media
   def iiifManifest(data: Document[T]): ZeroToMany[URI] =
     Seq() // URL for IIIF presentation manifest
 
@@ -78,8 +76,6 @@ trait Mapping[T] {
   val warnMissingEdmRights: Boolean =
     false // Warn when rights text is present but no edmRights URI is mapped
   val enforceIsShownAt: Boolean = true
-  val enforceObject: Boolean =
-    false // Do not enforce. Warn only if more than one object URL provided in source
   val enforceOriginalId: Boolean = true
   val enforcePreview: Boolean =
     false // Do not enforce. Warn only if more than one preview URL provided in source

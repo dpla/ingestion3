@@ -123,8 +123,7 @@ index exposure.
 > **Media-field note.** Three live media roles: `isShownAt` (landing page),
 > `preview` (thumbnail), `mediaMaster` (full-res master, Wikimedia). In the index
 > projection the API field named `object` is populated from the model's `preview`
-> (DPLA MAP v3 legacy). The model's own `object` field is vestigial and not
-> serialized — do not map it.
+> (DPLA MAP v3 legacy). The model's own `object` field has been removed (#831).
 
 ---
 

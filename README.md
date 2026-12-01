@@ -926,7 +926,7 @@ http://creativecommons.org/licenses/by-sa/
 ```
 
 ### Media assets
-The record must have either a `iiifManifest` or a `mediaMaster` URL. This value is distinct from the `object` mapping which is a single value and expected to a low resolution thumbnail (150px). The URLs for `mediaMaster` should point to the highest resolution possible and can be more than one URL.
+The record must have either a `iiifManifest` or a `mediaMaster` URL. This is distinct from the thumbnail: map that to `preview`, a single low-resolution image (150px), which the index and API expose as the `object` field. The URLs for `mediaMaster` should point to the highest resolution possible and can be more than one URL.
 
 ### Data provider URI
 The `dataProvider` name must be reconciled to a WikiData URI. This is an enrichment that DPLA performs on these values (see [dataProvider enrichments](#dataprovider))

@@ -20,7 +20,6 @@ class Deduplication {
       hasView = record.hasView.map(enrichEdmWebResource).distinct,
       intermediateProvider = record.intermediateProvider.map(enrichEdmAgent),
       isShownAt = enrichEdmWebResource(record.isShownAt),
-      `object` = record.`object`.map(enrichEdmWebResource),
       preview = record.preview.map(enrichEdmWebResource),
       provider = enrichEdmAgent(record.provider)
     )
