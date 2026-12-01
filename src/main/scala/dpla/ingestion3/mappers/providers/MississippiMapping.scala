@@ -18,7 +18,8 @@ import org.json4s._
 class MississippiMapping
     extends JsonMapping
     with JsonExtractor
-    with IngestMessageTemplates {
+    with IngestMessageTemplates
+    with PrimoVeMapping {
 
   val formatBlockList: Set[String] = ExtentIdentificationList.termList
 
@@ -134,43 +135,10 @@ class MississippiMapping
 
   override def `type`(data: Document[JValue]): ZeroToMany[String] =
     extractStrings(unwrap(data) \ "pnx" \ "display" \ "type")
-      .map {
-        case "text_resource"         => "text"
-        case "score"                 => "notated music"
-        case "newspaper"             => "periodical"
-        case "database"              => "dataset"
-        case "dissertation"          => "text"
-        case "conference_proceeding" => "text"
-        case "reference_entry"       => "text"
-        case other                   => other
-      }
-
-  /** Collapses a semicolon-delimited list of individual years (as Primo
-    * sometimes expands date ranges) into a single "begin-end" string.
-    * If the parts are not all 4-digit years, returns the original string
-    * unchanged.
-    */
-  private def collapseYearRange(raw: String): EdmTimeSpan = {
-    val parts = raw.split(";").map(_.trim).filter(_.nonEmpty)
-    val years = parts.collect { case p if p.matches("[0-9]{4}") => p.toInt }
-    val sortedDistinct = years.distinct.sorted
-    val isContinuousRange =
-      years.length > 1 &&
-        years.length == parts.length &&
-        sortedDistinct.last - sortedDistinct.head + 1 == sortedDistinct.length
-    if (isContinuousRange)
-      stringOnlyTimeSpan(s"${sortedDistinct.head}-${sortedDistinct.last}")
-    else
-      stringOnlyTimeSpan(raw)
-  }
-
-  private val primoIdentifierRegex = "\\$\\$C[^$]+\\$\\$V".r
+      .map(primoResourceType)
 
   private def parsedIdentifiers(data: Document[JValue]): Seq[String] =
-    extractStrings(unwrap(data) \ "pnx" \ "display" \ "identifier")
-      .flatMap(_.splitAtDelimiter(";"))
-      .map(primoIdentifierRegex.replaceAllIn(_, "").trim)
-      .filter(_.nonEmpty)
+    pnxIdentifiers(extractStrings(unwrap(data) \ "pnx" \ "display" \ "identifier"))
 
   private def isRightsUri(v: String): Boolean =
     v.startsWith("http://rightsstatements.org") ||

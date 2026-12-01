@@ -1,57 +1,3249 @@
 {
-  "context": "L",
+ "byu": {
+  "@id": "https://na02.alma.exlibrisgroup.com/primaws/rest/pub/pnxs/L/9942811567302001",
   "adaptor": "Local Search Engine",
-  "@id": "https://na02.alma.exlibrisgroup.com/primaws/rest/pub/pnxs/L/9942890284402001",
-  "pnx": {
-    "display": {
-      "source": ["DIGCOLL_UUU_11"],
-      "type": ["still image"],
-      "title": ["008-2009 University of Utah Alpine skier, Kyle Kung"],
-      "format": ["image/jpeg"],
-      "identifier": [
-        "$$Cdcidentifier$$Vhttps://collections.lib.utah.edu/ark:/87278/s6qpdh27;$$Cdcidentifier$$Voai:collections.lib.utah.edu:uum_map_usa/2762300"
-      ],
-      "creationdate": ["2008; 2009"],
-      "description": ["Color photograph of the University of Utah Alpine skier, Kyle Kung."],
-      "mms": ["9942890284402001"],
-      "addtitle": ["Utah Ski and Snow Sports Photo Archives"],
-      "rights": ["http://rightsstatements.org/vocab/InC-NC/1.0/"],
-      "lds10": [
-        "https://collections.lib.utah.edu/ark:/87278/s6qpdh27",
-        "oai:collections.lib.utah.edu:uum_map_usa/2762300"
-      ],
-      "subject": [
-        "Utah; Ski team",
-        "University of Utah. Ski team--Photographs; Skiers--Photographs"
-      ]
-    },
-    "control": {
-      "sourcerecordid": ["9942890284402001"],
-      "recordid": ["alma9942890284402001"],
-      "sourceid": "alma",
-      "originalsourceid": ["oai:collections.lib.utah.edu:uum_map_usa/2762300"]
-    },
-    "facets": {},
-    "links": {}
-  },
+  "context": "L",
   "delivery": {
-    "availabilityLinksUrl": ["https://collections.lib.utah.edu/ark:/87278/s6qpdh27"],
-    "electronicServices": [
+   "GetIt1": [
+    {
+     "category": "Remote Search Resource",
+     "links": [
       {
-        "packageName": "Display resource from University of Utah J. Willard Marriott Digital Library"
+       "@id": "_:0",
+       "adaptorid": "ALMA_01",
+       "displayText": null,
+       "getItTabText": "service_viewit",
+       "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2308",
+       "inst4opac": "",
+       "isLinktoOnline": true,
+       "link": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2308"
       }
+     ]
+    }
+   ],
+   "additionalElectronicServices": null,
+   "additionalLocations": false,
+   "almaInstitutionsList": [],
+   "almaOpenurl": null,
+   "availability": [
+    "ext_not_restricted"
+   ],
+   "availabilityLinks": [
+    "directlink"
+   ],
+   "availabilityLinksUrl": [
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2308"
+   ],
+   "bestlocation": null,
+   "consolidatedCoverage": null,
+   "deliveryCategory": [
+    "Remote Search Resource"
+   ],
+   "digitalAuxiliaryMode": false,
+   "digitalAuxiliaryThumbnail": false,
+   "displayLocation": false,
+   "displayedAvailability": "ext_not_restricted",
+   "electronicContextObjectId": null,
+   "electronicServices": [
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2308",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2308",
+     "waitingListPosition": null
+    }
+   ],
+   "feDisplayOtherLocations": false,
+   "filteredByGroupServices": null,
+   "hasD": false,
+   "hasFilteredServices": null,
+   "hideResourceSharing": false,
+   "holding": [],
+   "link": [
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2308",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2308",
+     "publicNote": null
+    }
+   ],
+   "physicalItemTextCodes": "",
+   "physicalServiceId": "",
+   "quickAccessService": null,
+   "recordInstitutionCode": "",
+   "recordOwner": "01UTAH_INST",
+   "serviceMode": [
+    "Viewit"
+   ],
+   "sharedDigitalCandidates": null,
+   "titleRequestableAtItemLevel": null
+  },
+  "enrichment": {
+   "virtualBrowseObject": {
+    "callNumber": "",
+    "callNumberBrowseField": "",
+    "isVirtualBrowseEnabled": false
+   }
+  },
+  "pnx": {
+   "addata": {
+    "addtitle": [
+     "Brigham Young University-Idaho Campus"
     ],
-    "link": [
+    "btitle": [
+     "Marysville Elementary, 6th grade, 1952-53, Mrs. Reagan"
+    ],
+    "date": [
+     "1952-1953"
+    ],
+    "format": [
+     "book"
+    ],
+    "genre": [
+     "unknown"
+    ],
+    "pub": [
+     "Brigham Young University - Idaho"
+    ],
+    "ristype": [
+     "GEN"
+    ],
+    "title": [
+     "Marysville Elementary, 6th grade, 1952-53, Mrs. Reagan"
+    ]
+   },
+   "control": {
+    "isDedup": false,
+    "originalsourceid": [
+     "oai:contentdm.lib.byu.edu:BYUICampus/2308"
+    ],
+    "recordid": [
+     "alma9942811567302001"
+    ],
+    "score": [
+     "4.075259E-4"
+    ],
+    "sourceformat": [
+     "DC"
+    ],
+    "sourceid": "alma",
+    "sourcerecordid": [
+     "9942811567302001"
+    ],
+    "sourcesystem": [
+     "ContentDM"
+    ]
+   },
+   "display": {
+    "addtitle": [
+     "Brigham Young University-Idaho Campus"
+    ],
+    "creationdate": [
+     "1952-1953"
+    ],
+    "format": [
+     "image/jpg"
+    ],
+    "identifier": [
+     "$$Cdcidentifier$$VMarysville Elementary, 6th grade, 1952-53, Mrs. Reagan.jpg;$$Cdcidentifier$$Vhttp://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2308;$$Cdcidentifier$$Voai:contentdm.lib.byu.edu:BYUICampus/2308"
+    ],
+    "language": [
+     "english; eng; en"
+    ],
+    "lds10": [
+     "Marysville Elementary, 6th grade, 1952-53, Mrs. Reagan.jpg",
+     "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2308",
+     "oai:contentdm.lib.byu.edu:BYUICampus/2308"
+    ],
+    "mms": [
+     "9942811567302001"
+    ],
+    "publisher": [
+     "Brigham Young University - Idaho"
+    ],
+    "rights": [
+     "Public Domain"
+    ],
+    "source": [
+     "DIGCOLL_BYU_12"
+    ],
+    "subject": [
+     "Marysville Elementary Classes"
+    ],
+    "title": [
+     "Marysville Elementary, 6th grade, 1952-53, Mrs. Reagan"
+    ],
+    "type": [
+     "image"
+    ],
+    "version": [
+     "1"
+    ]
+   },
+   "facets": {
+    "frbrgroupid": [
+     "9073879929689420464"
+    ],
+    "frbrtype": [
+     "6"
+    ]
+   },
+   "sort": {
+    "creationdate": [
+     "1952-1953"
+    ],
+    "title": [
+     "Marysville Elementary, 6th grade, 1952-53, Mrs. Reagan"
+    ]
+   }
+  }
+ },
+ "byu_dedup": {
+  "@id": "https://na02.alma.exlibrisgroup.com/primaws/rest/pub/pnxs/L/9942811575802001",
+  "adaptor": "Local Search Engine",
+  "context": "L",
+  "delivery": {
+   "GetIt1": [
+    {
+     "category": "Remote Search Resource",
+     "links": [
       {
-        "displayLabel": "Display resource from University of Utah J. Willard Marriott Digital Library",
-        "linkURL": "https://collections.lib.utah.edu/ark:/87278/s6qpdh27",
-        "linkType": "addlink"
+       "@id": "_:0",
+       "adaptorid": "ALMA_01",
+       "displayText": null,
+       "getItTabText": "service_viewit",
+       "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2223",
+       "inst4opac": "",
+       "isLinktoOnline": true,
+       "link": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2223"
+      }
+     ]
+    }
+   ],
+   "additionalElectronicServices": null,
+   "additionalLocations": false,
+   "almaInstitutionsList": [],
+   "almaOpenurl": null,
+   "availability": [
+    "ext_not_restricted"
+   ],
+   "availabilityLinks": [
+    "directlink"
+   ],
+   "availabilityLinksUrl": [
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2223",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2237",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2165",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2207",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2231",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2209",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2222",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2142",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2180",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2134",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2157",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2230",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2141",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2197",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2174",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2256",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2179",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2220",
+    "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2178"
+   ],
+   "bestlocation": null,
+   "consolidatedCoverage": null,
+   "deliveryCategory": [
+    "Remote Search Resource"
+   ],
+   "digitalAuxiliaryMode": false,
+   "digitalAuxiliaryThumbnail": false,
+   "displayLocation": false,
+   "displayedAvailability": "ext_not_restricted",
+   "electronicContextObjectId": null,
+   "electronicServices": [
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2223",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2223",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2237",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2237",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2165",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2165",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2207",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2207",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2231",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2231",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2209",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2209",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2222",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2222",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2142",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2142",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2180",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2180",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2134",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2134",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2157",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2157",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2230",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2230",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2141",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2141",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2197",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2197",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2174",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2174",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2256",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2256",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2179",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2179",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2220",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2220",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.lib.byu.edu:BYUICampus/2178",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Brigham Young University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2178",
+     "waitingListPosition": null
+    }
+   ],
+   "feDisplayOtherLocations": false,
+   "filteredByGroupServices": null,
+   "hasD": false,
+   "hasFilteredServices": null,
+   "hideResourceSharing": false,
+   "holding": [],
+   "link": [
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2223",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2223",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2237",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2237",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2165",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2165",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2207",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2207",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2231",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2231",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2209",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2209",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2222",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2222",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2142",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2142",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2180",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2180",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2134",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2134",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2157",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2157",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2230",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2230",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2141",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2141",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2197",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2197",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2174",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2174",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2256",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2256",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2179",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2179",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2220",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2220",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Brigham Young University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2178",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2178",
+     "publicNote": null
+    }
+   ],
+   "physicalItemTextCodes": "",
+   "physicalServiceId": "",
+   "quickAccessService": null,
+   "recordInstitutionCode": "",
+   "recordOwner": "01UTAH_INST",
+   "serviceMode": [
+    "Viewit"
+   ],
+   "sharedDigitalCandidates": null,
+   "titleRequestableAtItemLevel": null
+  },
+  "enrichment": {
+   "virtualBrowseObject": {
+    "callNumber": "",
+    "callNumberBrowseField": "",
+    "isVirtualBrowseEnabled": false
+   }
+  },
+  "pnx": {
+   "addata": {
+    "addtitle": [
+     "Brigham Young University-Idaho Campus"
+    ],
+    "btitle": [
+     "Aerial Photograph near Rexburg - 1941"
+    ],
+    "date": [
+     "September 1, 1941"
+    ],
+    "format": [
+     "book"
+    ],
+    "genre": [
+     "unknown"
+    ],
+    "pub": [
+     "Brigham Young University - Idaho"
+    ],
+    "ristype": [
+     "GEN"
+    ],
+    "title": [
+     "Aerial Photograph near Rexburg - 1941"
+    ]
+   },
+   "control": {
+    "isDedup": true,
+    "originalsourceid": [
+     "oai:contentdm.lib.byu.edu:BYUICampus/2223"
+    ],
+    "recordid": [
+     "alma9942811575802001"
+    ],
+    "score": [
+     "5.1089545E-4"
+    ],
+    "sourceformat": [
+     "DC"
+    ],
+    "sourceid": "alma",
+    "sourcerecordid": [
+     "9942811575802001"
+    ],
+    "sourcesystem": [
+     "ContentDM"
+    ]
+   },
+   "display": {
+    "addtitle": [
+     "Brigham Young University-Idaho Campus"
+    ],
+    "creationdate": [
+     "September 1, 1941"
+    ],
+    "dedupmemberids": [
+     "9942811639102001",
+     "9942811641402001",
+     "9942811640602001",
+     "9942811441502001",
+     "9942811577402001",
+     "9942811577202001",
+     "9942811575002001",
+     "9942811574402001",
+     "9942811639302001",
+     "9942811639202001",
+     "9942811639702001",
+     "9942811637402001",
+     "9942811688702001",
+     "9942811687902001",
+     "9942811688002001",
+     "9942811575902001",
+     "9942811575102001",
+     "9942811576102001"
+    ],
+    "format": [
+     "Tiff image"
+    ],
+    "identifier": [
+     "$$Cdcidentifier$$V2PhotoMisc099.tif;$$Cdcidentifier$$Vhttp://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2223;$$Cdcidentifier$$Voai:contentdm.lib.byu.edu:BYUICampus/2223"
+    ],
+    "ispartof": [
+     "United States Department of Agriculture"
+    ],
+    "language": [
+     "eng"
+    ],
+    "lds10": [
+     "2PhotoMisc099.tif",
+     "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2223",
+     "oai:contentdm.lib.byu.edu:BYUICampus/2223"
+    ],
+    "mms": [
+     "9942811575802001"
+    ],
+    "publisher": [
+     "Brigham Young University - Idaho"
+    ],
+    "rights": [
+     "Public"
+    ],
+    "source": [
+     "DIGCOLL_BYU_12"
+    ],
+    "subject": [
+     "Rexburg, Idaho"
+    ],
+    "title": [
+     "Aerial Photograph near Rexburg - 1941"
+    ],
+    "type": [
+     "image"
+    ],
+    "version": [
+     "1"
+    ]
+   },
+   "facets": {
+    "frbrgroupid": [
+     "9073879929689420464"
+    ],
+    "frbrtype": [
+     "6"
+    ]
+   },
+   "sort": {
+    "creationdate": [
+     "September 1, 1941"
+    ],
+    "title": [
+     "Aerial Photograph near Rexburg - 1941"
+    ]
+   }
+  }
+ },
+ "reno": {
+  "@id": "https://na02.alma.exlibrisgroup.com/primaws/rest/pub/pnxs/L/9943215516202001",
+  "adaptor": "Local Search Engine",
+  "context": "L",
+  "delivery": {
+   "GetIt1": [
+    {
+     "category": "Remote Search Resource",
+     "links": [
+      {
+       "@id": "_:0",
+       "adaptorid": "ALMA_01",
+       "displayText": null,
+       "getItTabText": "service_viewit",
+       "ilsApiId": "oai:unr.dgicloud.com:node-16503",
+       "inst4opac": "",
+       "isLinktoOnline": true,
+       "link": "https://unr.dgicloud.com/node/16503"
+      }
+     ]
+    }
+   ],
+   "additionalElectronicServices": null,
+   "additionalLocations": false,
+   "almaInstitutionsList": [],
+   "almaOpenurl": null,
+   "availability": [
+    "ext_not_restricted"
+   ],
+   "availabilityLinks": [
+    "directlink"
+   ],
+   "availabilityLinksUrl": [
+    "https://unr.dgicloud.com/node/16503"
+   ],
+   "bestlocation": null,
+   "consolidatedCoverage": null,
+   "deliveryCategory": [
+    "Remote Search Resource"
+   ],
+   "digitalAuxiliaryMode": false,
+   "digitalAuxiliaryThumbnail": false,
+   "displayLocation": false,
+   "displayedAvailability": "ext_not_restricted",
+   "electronicContextObjectId": null,
+   "electronicServices": [
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:unr.dgicloud.com:node-16503",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from University of Nevada, Reno Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "https://unr.dgicloud.com/node/16503",
+     "waitingListPosition": null
+    }
+   ],
+   "feDisplayOtherLocations": false,
+   "filteredByGroupServices": null,
+   "hasD": false,
+   "hasFilteredServices": null,
+   "hideResourceSharing": false,
+   "holding": [],
+   "link": [
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from University of Nevada, Reno Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "https://unr.dgicloud.com/node/16503",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://mwdl.org/wp-content/uploads/sites/58/2026/05/unr_block_N_logo.png",
+     "publicNote": null
+    }
+   ],
+   "physicalItemTextCodes": "",
+   "physicalServiceId": "",
+   "quickAccessService": null,
+   "recordInstitutionCode": "",
+   "recordOwner": "01UTAH_INST",
+   "serviceMode": [
+    "Viewit"
+   ],
+   "sharedDigitalCandidates": null,
+   "titleRequestableAtItemLevel": null
+  },
+  "enrichment": {
+   "virtualBrowseObject": {
+    "callNumber": "",
+    "callNumberBrowseField": "",
+    "isVirtualBrowseEnabled": false
+   }
+  },
+  "pnx": {
+   "addata": {
+    "addtitle": [
+     "University of Nevada, Reno Digital Collections"
+    ],
+    "au": [
+     "Verrill, Hattie"
+    ],
+    "aufirst": [
+     "Hattie"
+    ],
+    "auinit": [
+     "H"
+    ],
+    "aulast": [
+     "Verrill"
+    ],
+    "btitle": [
+     "Letter from Hattie Verrill to Nellie Mighels, October 7, 1866"
+    ],
+    "date": [
+     "1866-10-07"
+    ],
+    "format": [
+     "book"
+    ],
+    "genre": [
+     "document"
+    ],
+    "ristype": [
+     "BOOK"
+    ],
+    "title": [
+     "Letter from Hattie Verrill to Nellie Mighels, October 7, 1866"
+    ]
+   },
+   "control": {
+    "isDedup": false,
+    "originalsourceid": [
+     "oai:unr.dgicloud.com:node-16503"
+    ],
+    "recordid": [
+     "alma9943215516202001"
+    ],
+    "score": [
+     "7.3402293E-4"
+    ],
+    "sourceformat": [
+     "DC"
+    ],
+    "sourceid": "alma",
+    "sourcerecordid": [
+     "9943215516202001"
+    ],
+    "sourcesystem": [
+     "Other"
+    ]
+   },
+   "display": {
+    "addtitle": [
+     "University of Nevada, Reno Digital Collections"
+    ],
+    "creationdate": [
+     "1866-10-07"
+    ],
+    "creator": [
+     "Verrill, Hattie"
+    ],
+    "description": [
+     "The Henry R. and Nellie Mighels Correspondence primarily contains letters between Nellie and Henry (known as Harry), who conducted a lengthy courtship by mail before their marriage in 1866. The letters have been transcribed and the transcription appears after the digital images.",
+     "Hattie reports on her recent activities, inquires about Nellie's wedding, and jokingly muses about what might have happened had Nellie not been related to her brothers and married one of them."
+    ],
+    "format": [
+     "4 pages",
+     "Personal correspondence",
+     "application/pdf"
+    ],
+    "identifier": [
+     "$$Cdcidentifier$$V93-05_2_9_7;$$Cdcidentifier$$Vhttps://unr.dgicloud.com/node/16503;$$Cdcidentifier$$Vhttps://unr.dgicloud.com/node/16503/thumbnail;$$Cdcidentifier$$Voai:unr.dgicloud.com:node-16503"
+    ],
+    "ispartof": [
+     "Henry R. and Nellie Mighels Correspondence"
+    ],
+    "language": [
+     "eng"
+    ],
+    "lds10": [
+     "oai:unr.dgicloud.com:node-16503"
+    ],
+    "mms": [
+     "9943215516202001"
+    ],
+    "rights": [
+     "This item has been identified as being free of known restrictions under U.S. copyright law, including all related and neighboring rights. The organization that has made this item available believes that the item is in the Public Domain under the laws of the United States, but a determination was not made as to its copyright status under the copyright laws of other countries. (CC Public Domain 1.0 and RightsStatements.org NoC-US 1.0)."
+    ],
+    "source": [
+     "DIGCOLL_UNR_15"
+    ],
+    "subject": [
+     "Family life",
+     "Weddings"
+    ],
+    "title": [
+     "Letter from Hattie Verrill to Nellie Mighels, October 7, 1866"
+    ],
+    "type": [
+     "text_resource"
+    ],
+    "version": [
+     "1"
+    ]
+   },
+   "facets": {
+    "frbrgroupid": [
+     "9039249628769367736"
+    ],
+    "frbrtype": [
+     "6"
+    ]
+   },
+   "sort": {
+    "author": [
+     "Verrill, Hattie"
+    ],
+    "creationdate": [
+     "1866-10-07"
+    ],
+    "title": [
+     "Letter from Hattie Verrill to Nellie Mighels, October 7, 1866"
+    ]
+   }
+  }
+ },
+ "suu": {
+  "@id": "https://na02.alma.exlibrisgroup.com/primaws/rest/pub/pnxs/L/9942855041902001",
+  "adaptor": "Local Search Engine",
+  "context": "L",
+  "delivery": {
+   "GetIt1": [
+    {
+     "category": "Remote Search Resource",
+     "links": [
+      {
+       "@id": "_:0",
+       "adaptorid": "ALMA_01",
+       "displayText": null,
+       "getItTabText": "service_viewit",
+       "ilsApiId": "oai:contentdm.li.suu.edu:Emery/661",
+       "inst4opac": "",
+       "isLinktoOnline": true,
+       "link": "http://contentdm.li.suu.edu/cdm/ref/collection/Emery/id/661"
+      }
+     ]
+    }
+   ],
+   "additionalElectronicServices": null,
+   "additionalLocations": false,
+   "almaInstitutionsList": [],
+   "almaOpenurl": null,
+   "availability": [
+    "ext_not_restricted"
+   ],
+   "availabilityLinks": [
+    "directlink"
+   ],
+   "availabilityLinksUrl": [
+    "http://contentdm.li.suu.edu/cdm/ref/collection/Emery/id/661"
+   ],
+   "bestlocation": null,
+   "consolidatedCoverage": null,
+   "deliveryCategory": [
+    "Remote Search Resource"
+   ],
+   "digitalAuxiliaryMode": false,
+   "digitalAuxiliaryThumbnail": false,
+   "displayLocation": false,
+   "displayedAvailability": "ext_not_restricted",
+   "electronicContextObjectId": null,
+   "electronicServices": [
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:contentdm.li.suu.edu:Emery/661",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Southern Utah University Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://contentdm.li.suu.edu/cdm/ref/collection/Emery/id/661",
+     "waitingListPosition": null
+    }
+   ],
+   "feDisplayOtherLocations": false,
+   "filteredByGroupServices": null,
+   "hasD": false,
+   "hasFilteredServices": null,
+   "hideResourceSharing": false,
+   "holding": [],
+   "link": [
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Southern Utah University Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://contentdm.li.suu.edu/cdm/ref/collection/Emery/id/661",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "http://contentdm.li.suu.edu/utils/getthumbnail/collection/Emery/id/661",
+     "publicNote": null
+    }
+   ],
+   "physicalItemTextCodes": "",
+   "physicalServiceId": "",
+   "quickAccessService": null,
+   "recordInstitutionCode": "",
+   "recordOwner": "01UTAH_INST",
+   "serviceMode": [
+    "Viewit"
+   ],
+   "sharedDigitalCandidates": null,
+   "titleRequestableAtItemLevel": null
+  },
+  "enrichment": {
+   "virtualBrowseObject": {
+    "callNumber": "",
+    "callNumberBrowseField": "",
+    "isVirtualBrowseEnabled": false
+   }
+  },
+  "pnx": {
+   "addata": {
+    "addtitle": [
+     "Emery County (UT) History Photographs"
+    ],
+    "btitle": [
+     "Building the Emery Canal"
+    ],
+    "format": [
+     "book"
+    ],
+    "genre": [
+     "unknown"
+    ],
+    "pub": [
+     "Digitized by: Emery County Archives"
+    ],
+    "ristype": [
+     "gen"
+    ],
+    "title": [
+     "Building the Emery Canal"
+    ]
+   },
+   "control": {
+    "isDedup": false,
+    "originalsourceid": [
+     "oai:contentdm.li.suu.edu:Emery/661"
+    ],
+    "recordid": [
+     "alma9942855041902001"
+    ],
+    "score": [
+     "3.4606148E-4"
+    ],
+    "sourceformat": [
+     "DC"
+    ],
+    "sourceid": "alma",
+    "sourcerecordid": [
+     "9942855041902001"
+    ],
+    "sourcesystem": [
+     "ContentDM"
+    ]
+   },
+   "display": {
+    "addtitle": [
+     "Emery County (UT) History Photographs"
+    ],
+    "description": [
+     "The families who settled along the Muddy Creek eventually needed more land in which to build a community. They planned to move the town a few miles to the south. First they had to divert water from Muddy Creek to the new townsite. It took them about 3 years to dig the canal. This photograph came from Venice Burr Jensen's photo album. Her grandfather Rasmus Johnson helped build the Emery Canal.",
+     "Photographs"
+    ],
+    "format": [
+     "image/jpeg"
+    ],
+    "identifier": [
+     "$$Cdcidentifier$$VBuilding the Emery Canal;$$Cdcidentifier$$Vhttp://contentdm.li.suu.edu/cdm/ref/collection/Emery/id/661;$$Cdcidentifier$$Voai:contentdm.li.suu.edu:Emery/661"
+    ],
+    "lds10": [
+     "Building the Emery Canal",
+     "http://contentdm.li.suu.edu/cdm/ref/collection/Emery/id/661",
+     "oai:contentdm.li.suu.edu:Emery/661"
+    ],
+    "mms": [
+     "9942855041902001"
+    ],
+    "publisher": [
+     "Digitized by: Emery County Archives"
+    ],
+    "rights": [
+     "Digital image c2009 Emery County Archives. All rights reserved."
+    ],
+    "source": [
+     "DIGCOLL_SUU_13"
+    ],
+    "subject": [
+     "Emery (Utah);  Muddy Creek;  Emery Canal;  Johnson, Rasmus;  Jensen, Venice burr"
+    ],
+    "title": [
+     "Building the Emery Canal"
+    ],
+    "type": [
+     "other"
+    ],
+    "version": [
+     "1"
+    ]
+   },
+   "facets": {
+    "frbrgroupid": [
+     "9000641451528992459"
+    ],
+    "frbrtype": [
+     "6"
+    ]
+   },
+   "sort": {
+    "title": [
+     "Building the Emery Canal"
+    ]
+   }
+  }
+ },
+ "unlv": {
+  "@id": "https://na02.alma.exlibrisgroup.com/primaws/rest/pub/pnxs/L/9942837140102001",
+  "adaptor": "Local Search Engine",
+  "context": "L",
+  "delivery": {
+   "GetIt1": [
+    {
+     "category": "Remote Search Resource",
+     "links": [
+      {
+       "@id": "_:0",
+       "adaptorid": "ALMA_01",
+       "displayText": null,
+       "getItTabText": "service_viewit",
+       "ilsApiId": "oai:special.library.unlv.edu:node-332179",
+       "inst4opac": "",
+       "isLinktoOnline": true,
+       "link": "https://special.library.unlv.edu/ark%3A/62930/d13775z3x"
       },
       {
-        "displayLabel": "thumbnail",
-        "linkURL": "https://collections.lib.utah.edu/thumb?id=2762300",
-        "linkType": "http://purl.org/pnx/linkType/thumbnail"
+       "@id": "_:1",
+       "adaptorid": "ALMA_01",
+       "displayText": null,
+       "getItTabText": "service_viewit",
+       "ilsApiId": "oai:special.library.unlv.edu:node-332179",
+       "inst4opac": "",
+       "isLinktoOnline": true,
+       "link": "http://n2t.net/ark:/62930/d13775z3x"
       }
+     ]
+    }
+   ],
+   "additionalElectronicServices": null,
+   "additionalLocations": false,
+   "almaInstitutionsList": [],
+   "almaOpenurl": null,
+   "availability": [
+    "ext_not_restricted"
+   ],
+   "availabilityLinks": [
+    "directlink"
+   ],
+   "availabilityLinksUrl": [
+    "https://special.library.unlv.edu/ark%3A/62930/d13775z3x",
+    "http://n2t.net/ark:/62930/d13775z3x"
+   ],
+   "bestlocation": null,
+   "consolidatedCoverage": null,
+   "deliveryCategory": [
+    "Remote Search Resource"
+   ],
+   "digitalAuxiliaryMode": false,
+   "digitalAuxiliaryThumbnail": false,
+   "displayLocation": false,
+   "displayedAvailability": "ext_not_restricted",
+   "electronicContextObjectId": null,
+   "electronicServices": [
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:special.library.unlv.edu:node-332179",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from University of Nevada, Las Vegas Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "https://special.library.unlv.edu/ark%3A/62930/d13775z3x",
+     "waitingListPosition": null
+    },
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:special.library.unlv.edu:node-332179",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from University of Nevada, Las Vegas Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://n2t.net/ark:/62930/d13775z3x",
+     "waitingListPosition": null
+    }
+   ],
+   "feDisplayOtherLocations": false,
+   "filteredByGroupServices": null,
+   "hasD": false,
+   "hasFilteredServices": null,
+   "hideResourceSharing": false,
+   "holding": [],
+   "link": [
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from University of Nevada, Las Vegas Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "https://special.library.unlv.edu/ark%3A/62930/d13775z3x",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from University of Nevada, Las Vegas Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "http://n2t.net/ark:/62930/d13775z3x",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://special.library.unlv.edu/node/332179/thumbnail",
+     "publicNote": null
+    }
+   ],
+   "physicalItemTextCodes": "",
+   "physicalServiceId": "",
+   "quickAccessService": null,
+   "recordInstitutionCode": "",
+   "recordOwner": "01UTAH_INST",
+   "serviceMode": [
+    "Viewit"
+   ],
+   "sharedDigitalCandidates": null,
+   "titleRequestableAtItemLevel": null
+  },
+  "enrichment": {
+   "virtualBrowseObject": {
+    "callNumber": "",
+    "callNumberBrowseField": "",
+    "isVirtualBrowseEnabled": false
+   }
+  },
+  "pnx": {
+   "addata": {
+    "addtitle": [
+     "University of Nevada, Las Vegas Digital Collections"
+    ],
+    "btitle": [
+     "Postcard of Death Valley Inn, Baker, California, circa 1920s to 1940s"
+    ],
+    "date": [
+     "1920/1949"
+    ],
+    "format": [
+     "book"
+    ],
+    "genre": [
+     "unknown"
+    ],
+    "pub": [
+     "University of Nevada, Las Vegas. Libraries"
+    ],
+    "ristype": [
+     "gen"
+    ],
+    "title": [
+     "Postcard of Death Valley Inn, Baker, California, circa 1920s to 1940s"
     ]
+   },
+   "control": {
+    "isDedup": false,
+    "originalsourceid": [
+     "oai:special.library.unlv.edu:node-332179"
+    ],
+    "recordid": [
+     "alma9942837140102001"
+    ],
+    "score": [
+     "3.707503E-4"
+    ],
+    "sourceformat": [
+     "DC"
+    ],
+    "sourceid": "alma",
+    "sourcerecordid": [
+     "9942837140102001"
+    ],
+    "sourcesystem": [
+     "Other"
+    ]
+   },
+   "display": {
+    "addtitle": [
+     "University of Nevada, Las Vegas Digital Collections"
+    ],
+    "coverage": [
+     "Death Valley"
+    ],
+    "creationdate": [
+     "1920/1949"
+    ],
+    "description": [
+     "A postcard featuring an exterior view of Death Valley Inn and partial map of Southern California, with an arrow pointing to Baker."
+    ],
+    "format": [
+     "3249 x 2122 pixels",
+     "5.42 x 3.54 inches",
+     "20,684,014 bytes",
+     "postcards",
+     "image/tiff"
+    ],
+    "identifier": [
+     "$$Cdcidentifier$$Vhttps://special.library.unlv.edu/ark%3A/62930/d13775z3x;$$Cdcidentifier$$Vhttp://n2t.net/ark:/62930/d13775z3x;$$Cdcidentifier$$Voai:special.library.unlv.edu:node-332179"
+    ],
+    "ispartof": [
+     "Fred and Maurine Wilson Photograph Collection"
+    ],
+    "language": [
+     "eng"
+    ],
+    "lds10": [
+     "oai:special.library.unlv.edu:node-332179"
+    ],
+    "mms": [
+     "9942837140102001"
+    ],
+    "publisher": [
+     "University of Nevada, Las Vegas. Libraries"
+    ],
+    "rights": [
+     "This material is made available to facilitate private study, scholarship, or research. It may be protected by copyright, trademark, privacy, publicity rights, or other interests not owned by UNLV. Users are responsible for determining whether permissions are necessary from rights owners for any intended use and for obtaining all required permissions. Acknowledgement of the UNLV University Libraries is requested. For more information, please see the UNLV Special Collections policies on reproduction and use (https://www.library.unlv.edu/speccol/research_and_services/reproductions) or contact us at special.collections@unlv.edu.",
+     "Copyright Not Evaluated"
+    ],
+    "source": [
+     "DIGCOLL_UNL_14"
+    ],
+    "subject": [
+     "Postcards",
+     "maps (documents)",
+     "Medals"
+    ],
+    "title": [
+     "Postcard of Death Valley Inn, Baker, California, circa 1920s to 1940s"
+    ],
+    "type": [
+     "other"
+    ],
+    "version": [
+     "1"
+    ]
+   },
+   "facets": {
+    "frbrgroupid": [
+     "9022562612407149679"
+    ],
+    "frbrtype": [
+     "6"
+    ]
+   },
+   "sort": {
+    "creationdate": [
+     "1920/1949"
+    ],
+    "title": [
+     "Postcard of Death Valley Inn, Baker, California, circa 1920s to 1940s"
+    ]
+   }
   }
+ },
+ "utah_rs": {
+  "@id": "https://na02.alma.exlibrisgroup.com/primaws/rest/pub/pnxs/L/9942877410002001",
+  "adaptor": "Local Search Engine",
+  "context": "L",
+  "delivery": {
+   "GetIt1": [
+    {
+     "category": "Remote Search Resource",
+     "links": [
+      {
+       "@id": "_:0",
+       "adaptorid": "ALMA_01",
+       "displayText": null,
+       "getItTabText": "service_viewit",
+       "ilsApiId": "oai:collections.lib.utah.edu:uum_map/961952",
+       "inst4opac": "",
+       "isLinktoOnline": true,
+       "link": "https://collections.lib.utah.edu/ark:/87278/s6s18qd3"
+      }
+     ]
+    }
+   ],
+   "additionalElectronicServices": null,
+   "additionalLocations": false,
+   "almaInstitutionsList": [],
+   "almaOpenurl": null,
+   "availability": [
+    "ext_not_restricted"
+   ],
+   "availabilityLinks": [
+    "directlink"
+   ],
+   "availabilityLinksUrl": [
+    "https://collections.lib.utah.edu/ark:/87278/s6s18qd3"
+   ],
+   "bestlocation": null,
+   "consolidatedCoverage": null,
+   "deliveryCategory": [
+    "Remote Search Resource"
+   ],
+   "digitalAuxiliaryMode": false,
+   "digitalAuxiliaryThumbnail": false,
+   "displayLocation": false,
+   "displayedAvailability": "ext_not_restricted",
+   "electronicContextObjectId": null,
+   "electronicServices": [
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:collections.lib.utah.edu:uum_map/961952",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from University of Utah J. Willard Marriott Digital Library",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "https://collections.lib.utah.edu/ark:/87278/s6s18qd3",
+     "waitingListPosition": null
+    }
+   ],
+   "feDisplayOtherLocations": false,
+   "filteredByGroupServices": null,
+   "hasD": false,
+   "hasFilteredServices": null,
+   "hideResourceSharing": false,
+   "holding": [],
+   "link": [
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from University of Utah J. Willard Marriott Digital Library",
+     "linkType": "addlink",
+     "linkURL": "https://collections.lib.utah.edu/ark:/87278/s6s18qd3",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://collections.lib.utah.edu/thumb?id=961952",
+     "publicNote": null
+    }
+   ],
+   "physicalItemTextCodes": "",
+   "physicalServiceId": "",
+   "quickAccessService": null,
+   "recordInstitutionCode": "",
+   "recordOwner": "01UTAH_INST",
+   "serviceMode": [
+    "Viewit"
+   ],
+   "sharedDigitalCandidates": null,
+   "titleRequestableAtItemLevel": null
+  },
+  "enrichment": {
+   "virtualBrowseObject": {
+    "callNumber": "",
+    "callNumberBrowseField": "",
+    "isVirtualBrowseEnabled": false
+   }
+  },
+  "pnx": {
+   "addata": {
+    "addtitle": [
+     "University of Utah Special Collections Photograph Archives"
+    ],
+    "btitle": [
+     "Pioneer Sesquicentennial wagon train, July 1997, Emigration Canyon."
+    ],
+    "date": [
+     "1997-07"
+    ],
+    "format": [
+     "book"
+    ],
+    "genre": [
+     "unknown"
+    ],
+    "ristype": [
+     "GEN"
+    ],
+    "title": [
+     "Pioneer Sesquicentennial wagon train, July 1997, Emigration Canyon."
+    ]
+   },
+   "control": {
+    "isDedup": false,
+    "originalsourceid": [
+     "oai:collections.lib.utah.edu:uum_map/961952"
+    ],
+    "recordid": [
+     "alma9942877410002001"
+    ],
+    "score": [
+     "4.0481464E-5"
+    ],
+    "sourceformat": [
+     "DC"
+    ],
+    "sourceid": "alma",
+    "sourcerecordid": [
+     "9942877410002001"
+    ],
+    "sourcesystem": [
+     "Other"
+    ]
+   },
+   "display": {
+    "addtitle": [
+     "University of Utah Special Collections Photograph Archives"
+    ],
+    "coverage": [
+     "Emigration Canyon (Utah); Salt Lake County (Utah)"
+    ],
+    "creationdate": [
+     "1997-07"
+    ],
+    "description": [
+     "Photo showing pioneer Sesquicentennial wagon train in Emigration Canyon, Utah, in July of 1997. This isn't a photo of the Mormon pioneers, but rather a reenactment on the 150th anniversary of the pioneers' passing through Emigration Canyon and arriving in the Salt Lake Valley."
+    ],
+    "format": [
+     "image/jpeg"
+    ],
+    "identifier": [
+     "$$Cdcidentifier$$Vhttps://collections.lib.utah.edu/ark:/87278/s6s18qd3;$$Cdcidentifier$$Voai:collections.lib.utah.edu:uum_map/961952"
+    ],
+    "lds10": [
+     "https://collections.lib.utah.edu/ark:/87278/s6s18qd3",
+     "oai:collections.lib.utah.edu:uum_map/961952"
+    ],
+    "mms": [
+     "9942877410002001"
+    ],
+    "rights": [
+     "http://rightsstatements.org/vocab/CNE/1.0/"
+    ],
+    "source": [
+     "DIGCOLL_UUU_11"
+    ],
+    "subject": [
+     "Utah; Emigration Canyon; Mormon or Church of Jesus Christ of Latter-day Saints History; Pioneers; Wagons",
+     "Emigration Canyon (Utah)--History--Photographs; Latter Day Saint pioneers--Anniversaries, etc.--Photographs"
+    ],
+    "title": [
+     "Pioneer Sesquicentennial wagon train, July 1997, Emigration Canyon."
+    ],
+    "type": [
+     "image"
+    ],
+    "version": [
+     "1"
+    ]
+   },
+   "facets": {
+    "frbrgroupid": [
+     "9032120420717747765"
+    ],
+    "frbrtype": [
+     "6"
+    ]
+   },
+   "sort": {
+    "creationdate": [
+     "1997-07"
+    ],
+    "title": [
+     "Pioneer Sesquicentennial wagon train, July 1997, Emigration Canyon."
+    ]
+   }
+  }
+ },
+ "uvu": {
+  "@id": "https://na02.alma.exlibrisgroup.com/primaws/rest/pub/pnxs/L/9942851933502001",
+  "adaptor": "Local Search Engine",
+  "context": "L",
+  "delivery": {
+   "GetIt1": [
+    {
+     "category": "Remote Search Resource",
+     "links": [
+      {
+       "@id": "_:0",
+       "adaptorid": "ALMA_01",
+       "displayText": null,
+       "getItTabText": "service_viewit",
+       "ilsApiId": "oai:cdm17182.contentdm.oclc.org:SLCfire/4480",
+       "inst4opac": "",
+       "isLinktoOnline": true,
+       "link": "http://cdm17182.contentdm.oclc.org/cdm/ref/collection/SLCfire/id/4480"
+      }
+     ]
+    }
+   ],
+   "additionalElectronicServices": null,
+   "additionalLocations": false,
+   "almaInstitutionsList": [],
+   "almaOpenurl": null,
+   "availability": [
+    "ext_not_restricted"
+   ],
+   "availabilityLinks": [
+    "directlink"
+   ],
+   "availabilityLinksUrl": [
+    "http://cdm17182.contentdm.oclc.org/cdm/ref/collection/SLCfire/id/4480"
+   ],
+   "bestlocation": null,
+   "consolidatedCoverage": null,
+   "deliveryCategory": [
+    "Remote Search Resource"
+   ],
+   "digitalAuxiliaryMode": false,
+   "digitalAuxiliaryThumbnail": false,
+   "displayLocation": false,
+   "displayedAvailability": "ext_not_restricted",
+   "electronicContextObjectId": null,
+   "electronicServices": [
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:cdm17182.contentdm.oclc.org:SLCfire/4480",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Utah Valley University Digital Archives",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "http://cdm17182.contentdm.oclc.org/cdm/ref/collection/SLCfire/id/4480",
+     "waitingListPosition": null
+    }
+   ],
+   "feDisplayOtherLocations": false,
+   "filteredByGroupServices": null,
+   "hasD": false,
+   "hasFilteredServices": null,
+   "hideResourceSharing": false,
+   "holding": [],
+   "link": [
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Utah Valley University Digital Archives",
+     "linkType": "addlink",
+     "linkURL": "http://cdm17182.contentdm.oclc.org/cdm/ref/collection/SLCfire/id/4480",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://cdm17182.contentdm.oclc.org/utils/getthumbnail/collection/SLCfire/id/4480",
+     "publicNote": null
+    }
+   ],
+   "physicalItemTextCodes": "",
+   "physicalServiceId": "",
+   "quickAccessService": null,
+   "recordInstitutionCode": "",
+   "recordOwner": "01UTAH_INST",
+   "serviceMode": [
+    "Viewit"
+   ],
+   "sharedDigitalCandidates": null,
+   "titleRequestableAtItemLevel": null
+  },
+  "enrichment": {
+   "virtualBrowseObject": {
+    "callNumber": "",
+    "callNumberBrowseField": "",
+    "isVirtualBrowseEnabled": false
+   }
+  },
+  "pnx": {
+   "addata": {
+    "addtitle": [
+     "Salt Lake City Fire Department Collection"
+    ],
+    "au": [
+     "Salt Lake City Fire Department"
+    ],
+    "aulast": [
+     "Salt Lake City Fire Department"
+    ],
+    "btitle": [
+     "1966 Annual Report of the Salt Lake City Fire Department"
+    ],
+    "date": [
+     "1966"
+    ],
+    "format": [
+     "book"
+    ],
+    "genre": [
+     "document"
+    ],
+    "pub": [
+     "Salt Lake City Fire Department"
+    ],
+    "ristype": [
+     "BOOK"
+    ],
+    "title": [
+     "1966 Annual Report of the Salt Lake City Fire Department"
+    ]
+   },
+   "control": {
+    "isDedup": false,
+    "originalsourceid": [
+     "oai:cdm17182.contentdm.oclc.org:SLCfire/4480"
+    ],
+    "recordid": [
+     "alma9942851933502001"
+    ],
+    "score": [
+     "3.4874993E-5"
+    ],
+    "sourceformat": [
+     "DC"
+    ],
+    "sourceid": "alma",
+    "sourcerecordid": [
+     "9942851933502001"
+    ],
+    "sourcesystem": [
+     "ContentDM"
+    ]
+   },
+   "display": {
+    "addtitle": [
+     "Salt Lake City Fire Department Collection"
+    ],
+    "coverage": [
+     "Salt Lake City, Salt Lake County, Utah, United States, http://sws.geonames.org/5780993/, 40.76078, -111.89105,"
+    ],
+    "creationdate": [
+     "1966"
+    ],
+    "creator": [
+     "Salt Lake City Fire Department"
+    ],
+    "description": [
+     "Annual report of the Salt Lake City Fire Department documenting activities, operations, personnel information, and statistical summaries for the reporting year."
+    ],
+    "format": [
+     "application/jp2",
+     "5895 Bytes"
+    ],
+    "identifier": [
+     "$$Cdcidentifier$$VSLCFD_AR_1966;$$Cdcidentifier$$Vhttp://cdm17182.contentdm.oclc.org/cdm/ref/collection/SLCfire/id/4480;$$Cdcidentifier$$Voai:cdm17182.contentdm.oclc.org:SLCfire/4480"
+    ],
+    "language": [
+     "eng"
+    ],
+    "lds10": [
+     "SLCFD_AR_1966",
+     "http://cdm17182.contentdm.oclc.org/cdm/ref/collection/SLCfire/id/4480",
+     "oai:cdm17182.contentdm.oclc.org:SLCfire/4480"
+    ],
+    "mms": [
+     "9942851933502001"
+    ],
+    "publisher": [
+     "Salt Lake City Fire Department"
+    ],
+    "rights": [
+     "In Copyright - Educational Use Permitted: http://rightsstatements.org/vocab/InC-EDU/1.0/"
+    ],
+    "source": [
+     "DIGCOLL_UVU_19"
+    ],
+    "subject": [
+     "Salt Lake City (Utah). Fire Department;  Fire departments--History;  Fire fighters"
+    ],
+    "title": [
+     "1966 Annual Report of the Salt Lake City Fire Department"
+    ],
+    "type": [
+     "text_resource"
+    ],
+    "version": [
+     "1"
+    ]
+   },
+   "facets": {
+    "frbrgroupid": [
+     "9001893237953893702"
+    ],
+    "frbrtype": [
+     "6"
+    ]
+   },
+   "sort": {
+    "author": [
+     "Salt Lake City Fire Department"
+    ],
+    "creationdate": [
+     "1966"
+    ],
+    "title": [
+     "1966 Annual Report of the Salt Lake City Fire Department"
+    ]
+   }
+  }
+ },
+ "weber": {
+  "@id": "https://na02.alma.exlibrisgroup.com/primaws/rest/pub/pnxs/L/9942849287902001",
+  "adaptor": "Local Search Engine",
+  "context": "L",
+  "delivery": {
+   "GetIt1": [
+    {
+     "category": "Remote Search Resource",
+     "links": [
+      {
+       "@id": "_:0",
+       "adaptorid": "ALMA_01",
+       "displayText": null,
+       "getItTabText": "service_viewit",
+       "ilsApiId": "oai:digital.weber.edu:wsu_rbs/143481",
+       "inst4opac": "",
+       "isLinktoOnline": true,
+       "link": "https://digital.weber.edu/ark:/87278/s6x3kbg5"
+      }
+     ]
+    }
+   ],
+   "additionalElectronicServices": null,
+   "additionalLocations": false,
+   "almaInstitutionsList": [],
+   "almaOpenurl": null,
+   "availability": [
+    "ext_not_restricted"
+   ],
+   "availabilityLinks": [
+    "directlink"
+   ],
+   "availabilityLinksUrl": [
+    "https://digital.weber.edu/ark:/87278/s6x3kbg5"
+   ],
+   "bestlocation": null,
+   "consolidatedCoverage": null,
+   "deliveryCategory": [
+    "Remote Search Resource"
+   ],
+   "digitalAuxiliaryMode": false,
+   "digitalAuxiliaryThumbnail": false,
+   "displayLocation": false,
+   "displayedAvailability": "ext_not_restricted",
+   "electronicContextObjectId": null,
+   "electronicServices": [
+    {
+     "@id": null,
+     "adaptorid": "ALMA_01",
+     "authNote": null,
+     "availiability": null,
+     "cdl": false,
+     "cdlDeniedNote": null,
+     "cdlItemAvailable": false,
+     "collapse": false,
+     "contextServiceId": null,
+     "deniedNote": null,
+     "displayExternalViewer": false,
+     "displayInEmbedViewer": true,
+     "fileType": null,
+     "filteredByAfGroups": null,
+     "firstFileSize": null,
+     "fromNetwork": false,
+     "hasAccess": false,
+     "ilsApiId": "oai:digital.weber.edu:wsu_rbs/143481",
+     "licenceExist": "false",
+     "licenceUrl": null,
+     "ndeCdlAvailableStatus": null,
+     "ndeCdlMessage": null,
+     "ndeCdlMode": null,
+     "ndeCdlRemainingTime": null,
+     "ndeCdlSessionActive": false,
+     "numberOfFiles": 0,
+     "packageName": "Display resource from Weber State University Stewart Library Digital Collections",
+     "pdfFilesUrl": null,
+     "publicAccessModel": null,
+     "publicNote": null,
+     "registrationRequired": false,
+     "relatedTitle": null,
+     "representationDate": null,
+     "representationEntityType": null,
+     "representationViewerServiceCode": null,
+     "representationVolume": null,
+     "representationYear": null,
+     "researchFileList": null,
+     "researchLinksList": null,
+     "serviceDescription": null,
+     "serviceNotAvailable": null,
+     "serviceNotAvailableReason": null,
+     "serviceType": "ELECTRONIC",
+     "serviceUrl": "https://digital.weber.edu/ark:/87278/s6x3kbg5",
+     "waitingListPosition": null
+    }
+   ],
+   "feDisplayOtherLocations": false,
+   "filteredByGroupServices": null,
+   "hasD": false,
+   "hasFilteredServices": null,
+   "hideResourceSharing": false,
+   "holding": [],
+   "link": [
+    {
+     "@id": "_:0",
+     "displayLabel": "Display resource from Weber State University Stewart Library Digital Collections",
+     "linkType": "addlink",
+     "linkURL": "https://digital.weber.edu/ark:/87278/s6x3kbg5",
+     "publicNote": null
+    },
+    {
+     "@id": "_:0",
+     "displayLabel": "thumbnail",
+     "linkType": "http://purl.org/pnx/linkType/thumbnail",
+     "linkURL": "https://digital.weber.edu/thumb?id=143481",
+     "publicNote": null
+    }
+   ],
+   "physicalItemTextCodes": "",
+   "physicalServiceId": "",
+   "quickAccessService": null,
+   "recordInstitutionCode": "",
+   "recordOwner": "01UTAH_INST",
+   "serviceMode": [
+    "Viewit"
+   ],
+   "sharedDigitalCandidates": null,
+   "titleRequestableAtItemLevel": null
+  },
+  "enrichment": {
+   "virtualBrowseObject": {
+    "callNumber": "",
+    "callNumberBrowseField": "",
+    "isVirtualBrowseEnabled": false
+   }
+  },
+  "pnx": {
+   "addata": {
+    "abstract": [
+     "This collection contains images of businesses and homes in the Roy, Utah area. The photographs were taken by the Weber County Assessor's Office for tax purposes. The photographs range in date from the 1920s to the 1970s. The photographs are organized by city and then plot number leading to an address. Not all streets or buildings are included."
+    ],
+    "addtitle": [
+     "Roy (UT) Buildings by Street"
+    ],
+    "au": [
+     "Weber County Assessor's Office"
+    ],
+    "aulast": [
+     "Weber County Assessor's Office"
+    ],
+    "btitle": [
+     "6067 So. 2950 W."
+    ],
+    "date": [
+     "1972-11-02"
+    ],
+    "format": [
+     "book"
+    ],
+    "genre": [
+     "unknown"
+    ],
+    "pub": [
+     "Digitized by Special Collections & University Archives, Stewart Library, Weber State University."
+    ],
+    "ristype": [
+     "gen"
+    ],
+    "title": [
+     "6067 So. 2950 W."
+    ]
+   },
+   "control": {
+    "isDedup": false,
+    "originalsourceid": [
+     "oai:digital.weber.edu:wsu_rbs/143481"
+    ],
+    "recordid": [
+     "alma9942849287902001"
+    ],
+    "score": [
+     "3.3734574E-5"
+    ],
+    "sourceformat": [
+     "DC"
+    ],
+    "sourceid": "alma",
+    "sourcerecordid": [
+     "9942849287902001"
+    ],
+    "sourcesystem": [
+     "Other"
+    ]
+   },
+   "display": {
+    "addtitle": [
+     "Roy (UT) Buildings by Street"
+    ],
+    "coverage": [
+     "Roy, Weber County, Utah, United States"
+    ],
+    "creationdate": [
+     "1972-11-02"
+    ],
+    "creator": [
+     "Weber County Assessor's Office"
+    ],
+    "description": [
+     "09-153-0005 6067 So. 2950 W. Roy UT 84067",
+     "This collection contains images of businesses and homes in the Roy, Utah area. The photographs were taken by the Weber County Assessor's Office for tax purposes. The photographs range in date from the 1920s to the 1970s. The photographs are organized by city and then plot number leading to an address. Not all streets or buildings are included.",
+     "4.6 x 3.6 inches",
+     "Yellow Edges"
+    ],
+    "format": [
+     "photographs",
+     "TIFF",
+     "image/jpeg"
+    ],
+    "identifier": [
+     "$$Cdcidentifier$$Vhttps://digital.weber.edu/ark:/87278/s6x3kbg5;$$Cdcidentifier$$Voai:digital.weber.edu:wsu_rbs/143481"
+    ],
+    "language": [
+     "eng"
+    ],
+    "lds10": [
+     "https://digital.weber.edu/ark:/87278/s6x3kbg5",
+     "oai:digital.weber.edu:wsu_rbs/143481"
+    ],
+    "mms": [
+     "9942849287902001"
+    ],
+    "publisher": [
+     "Digitized by Special Collections & University Archives, Stewart Library, Weber State University."
+    ],
+    "rights": [
+     "Materials may be used for non-profit and educational purposes; please credit Special Collections & University Archives, Stewart Library, Weber State University. For further information: http://rightsstatements.org/vocab/InC-EDU/1.0/"
+    ],
+    "source": [
+     "DIGCOLL_WSU_18"
+    ],
+    "subject": [
+     "Streets;  Buildings--1900-1940;  Architecture--History;  Dwellings--1920-1970;  Business enterprises"
+    ],
+    "title": [
+     "6067 So. 2950 W."
+    ],
+    "type": [
+     "other"
+    ],
+    "version": [
+     "1"
+    ]
+   },
+   "facets": {
+    "frbrgroupid": [
+     "9072210531010635599"
+    ],
+    "frbrtype": [
+     "6"
+    ]
+   },
+   "sort": {
+    "author": [
+     "Weber County Assessor's Office"
+    ],
+    "creationdate": [
+     "1972-11-02"
+    ],
+    "title": [
+     "6067 So. 2950 W."
+    ]
+   }
+  }
+ }
 }

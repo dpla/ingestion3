@@ -1,149 +1,353 @@
 package dpla.ingestion3.mappers.providers
 
 import dpla.ingestion3.mappers.utils.Document
-import dpla.ingestion3.messages.{IngestMessage, MessageCollector}
 import dpla.ingestion3.model._
 import dpla.ingestion3.utils.FlatFileIO
 import org.json4s.JsonAST.JValue
 import org.json4s.jackson.JsonMethods._
-import org.scalatest.BeforeAndAfter
 import org.scalatest.flatspec.AnyFlatSpec
 
-class MwdlMappingTest extends AnyFlatSpec with BeforeAndAfter {
+/** Runs against eight records as the Primo VE Search API returned them in
+  * December 2026, one or two from each source then retrieved. `/mwdl.json`
+  * holds them keyed by a short name.
+  */
+class MwdlMappingTest extends AnyFlatSpec {
 
-  implicit val msgCollector: MessageCollector[IngestMessage] = new MessageCollector[IngestMessage]
-  val shortName = "mwdl"
-  val jsonString: String = new FlatFileIO().readFileAsString("/mwdl.json")
-  val json: Document[JValue] = Document(parse(jsonString))
   val extractor = new MwdlMapping
 
-  it should "use the provider shortname in minting IDs" in
+  private val records: JValue =
+    parse(new FlatFileIO().readFileAsString("/mwdl.json"))
+
+  private def record(name: String): Document[JValue] = {
+    val found = records \ name
+    assert(found != org.json4s.JNothing, s"no fixture record named $name")
+    Document(found)
+  }
+
+  /** A record with nothing but one display field. */
+  private def withDisplay(field: String, values: String*): Document[JValue] =
+    Document(
+      parse(
+        s"""{"pnx": {"display": {"$field": [${values.map(v => "\"" + v + "\"").mkString(", ")}]}}}"""
+      )
+    )
+
+  private val unlv = record("unlv")
+  private val suu = record("suu")
+  private val byu = record("byu")
+  private val byuDedup = record("byu_dedup")
+  private val weber = record("weber")
+  private val uvu = record("uvu")
+  private val utah = record("utah_rs")
+  private val reno = record("reno")
+
+  /** Each fixture record's Primo Classic record id, and the DPLA id it was
+    * published under in the June 2026 snapshot
+    * (`s3://dpla-master-dataset/mwdl/jsonl/20260602_145727-...`).
+    */
+  private val published = Seq(
+    ("unlv", "digcoll_unl_14node-332179", "748b8389246390da5a6fa224f09902bc"),
+    ("suu", "digcoll_suu_13Emery/661", "203531328adf5729dbdada39ab957ac3"),
+    ("byu", "digcoll_byu_12BYUICampus/2308", "f56040ffe5aa3c229db5d5f8049f0d69"),
+    (
+      "byu_dedup",
+      "digcoll_byu_12BYUICampus/2223",
+      "cc93af9e01528d21a41c13e34c9583bc"
+    ),
+    ("weber", "digcoll_wsu_18wsu_rbs/143481", "cc8e566894485b28b2f645068e3ecb2c"),
+    ("uvu", "digcoll_uvu_19SLCfire/4480", "131ce3ba791208b03bc62d5214575dd0"),
+    ("utah_rs", "digcoll_uuu_11uum_map/961952", "1f495dfb85ac785626f385b11a97da80"),
+    ("reno", "digcoll_unr_15node-16503", "a918c567c9da2d2ddf1f83ccb3184cd3")
+  )
+
+  "MwdlMapping" should "use the provider short name when minting DPLA ids" in {
     assert(extractor.useProviderName)
-
-  it should "extract the correct original identifier" in
-    assert(extractor.originalId(json) === Some("alma9942890284402001"))
-
-  it should "extract the correct collection title from addtitle" in {
-    val expected = Seq("Utah Ski and Snow Sports Photo Archives").map(nameOnlyCollection)
-    assert(extractor.collection(json) === expected)
+    assert(extractor.getProviderName === Some("mwdl"))
   }
 
-  it should "extract the correct dates (collapsing expanded year ranges)" in {
-    // "2008; 2009" are consecutive years → collapsed to "2008-2009"
-    val expected = Seq("2008-2009").map(stringOnlyTimeSpan)
-    assert(extractor.date(json) === expected)
-  }
+  // ID continuity. If any of these fail, MWDL's DPLA ids are about to change.
+  it should "rebuild the Primo Classic record id as the original id" in
+    published.foreach { case (name, classicId, _) =>
+      assert(extractor.originalId(record(name)) === Some(classicId), name)
+    }
 
-  it should "extract the correct description" in
-    assert(extractor.description(json) === Seq("Color photograph of the University of Utah Alpine skier, Kyle Kung."))
+  it should "mint the DPLA id each record was published under before the migration" in
+    published.foreach { case (name, _, dplaId) =>
+      assert(
+        extractor.dplaUri(record(name)) ===
+          Some(URI(s"http://dp.la/api/items/$dplaId")),
+        name
+      )
+    }
 
-  it should "extract the correct format" in
-    assert(extractor.format(json) === Seq("image/jpeg"))
-
-  it should "extract parsed identifiers (stripping $$C...$$V markers)" in {
-    val expected = Seq(
-      "https://collections.lib.utah.edu/ark:/87278/s6qpdh27",
-      "oai:collections.lib.utah.edu:uum_map_usa/2762300"
+  it should "keep the whole original source id when it has no colon" in {
+    val record = Document(
+      parse(
+        """{"pnx": {"control": {"originalsourceid": ["80444/xv802935"]},
+          |         "display": {"source": ["DIGCOLL_OCA_30"]}}}""".stripMargin
+      )
     )
-    assert(extractor.identifier(json) === expected)
+    assert(extractor.originalId(record) === Some("digcoll_oca_3080444/xv802935"))
   }
 
-  it should "extract the correct subjects" in {
-    val expected = Seq(
-      "Utah",
-      "Ski team",
-      "University of Utah. Ski team--Photographs",
-      "Skiers--Photographs"
-    ).map(nameOnlyConcept)
-    assert(extractor.subject(json) === expected)
-  }
-
-  it should "extract the correct titles" in
-    assert(extractor.title(json) === Seq("008-2009 University of Utah Alpine skier, Kyle Kung"))
-
-  it should "extract the correct types" in
-    assert(extractor.`type`(json) === Seq("still image"))
-
-  it should "extract rights (non-URI) as empty when only URI rights are present" in
-    assert(extractor.rights(json) === Seq.empty)
-
-  it should "extract the correct edmRights from display.rights URI values" in {
-    val expected = Seq(URI("http://rightsstatements.org/vocab/InC-NC/1.0/"))
-    assert(extractor.edmRights(json) === expected)
-  }
-
-  it should "extract dataProvider from electronicServices.packageName (stripping prefix)" in {
-    val expected = Seq(nameOnlyAgent("University of Utah J. Willard Marriott Digital Library"))
-    assert(extractor.dataProvider(json) === expected)
-  }
-
-  it should "prefer lds03 over electronicServices for dataProvider when present" in {
-    val withLds03 = parse("""
-      {
-        "pnx": {
-          "control": { "recordid": ["alma123"] },
-          "display": { "lds03": ["Utah State University Merrill-Cazier Library"] }
-        },
-        "delivery": {
-          "electronicServices": [
-            { "packageName": "Display resource from Some Other Library" }
-          ]
-        }
-      }
-    """)
-    val expected = Seq(nameOnlyAgent("Utah State University Merrill-Cazier Library"))
-    assert(extractor.dataProvider(Document(withLds03)) === expected)
-  }
-
-  it should "extract the correct isShownAt from delivery.availabilityLinksUrl" in {
-    val expected = Seq(
-      stringOnlyWebResource("https://collections.lib.utah.edu/ark:/87278/s6qpdh27")
+  it should "take only what follows the last colon of the original source id" in {
+    val record = Document(
+      parse(
+        """{"pnx": {"control": {"originalsourceid":
+          |           ["oai:archives.lib.byu.edu::/repositories/14/resources/130"]},
+          |         "display": {"source": ["DIGCOLL_BYU_25"]}}}""".stripMargin
+      )
     )
-    assert(extractor.isShownAt(json) === expected)
-  }
-
-  it should "fall back to lds10 URL when availabilityLinksUrl is absent" in {
-    val minimalJson = parse("""
-      {
-        "pnx": {
-          "control": { "recordid": ["alma123"] },
-          "display": {
-            "lds10": ["https://collections.lib.utah.edu/ark:/87278/s6qpdh27", "oai:foo"]
-          }
-        },
-        "delivery": {}
-      }
-    """)
-    val expected = Seq(
-      stringOnlyWebResource("https://collections.lib.utah.edu/ark:/87278/s6qpdh27")
+    assert(
+      extractor.originalId(record) ===
+        Some("digcoll_byu_25/repositories/14/resources/130")
     )
-    assert(extractor.isShownAt(Document(minimalJson)) === expected)
   }
 
-  it should "extract the correct preview thumbnail (skipping non-thumbnail links)" in {
-    val expected = Seq(
-      stringOnlyWebResource("https://collections.lib.utah.edu/thumb?id=2762300")
+  it should "give no original id to a record missing its source or original source id" in {
+    val noSource = Document(
+      parse("""{"pnx": {"control": {"originalsourceid": ["oai:x:a/1"]}, "display": {}}}""")
     )
-    assert(extractor.preview(json) === expected)
+    val noOriginal = Document(
+      parse("""{"pnx": {"control": {}, "display": {"source": ["DIGCOLL_BYU_12"]}}}""")
+    )
+    assert(extractor.originalId(noSource) === None)
+    assert(extractor.originalId(noOriginal) === None)
+    assert(extractor.dplaUri(noSource) === None)
   }
 
-  it should "create the correct DPLA URI" in {
-    val uri = extractor.dplaUri(json)
-    assert(uri.isDefined)
-    assert(uri.get.value.startsWith("http://dp.la/api/items/"))
+  it should "map the collection from addtitle and ispartof" in {
+    assert(
+      extractor.collection(suu) ===
+        Seq("Emery County (UT) History Photographs").map(nameOnlyCollection)
+    )
+    assert(
+      extractor.collection(unlv) === Seq(
+        "University of Nevada, Las Vegas Digital Collections",
+        "Fred and Maurine Wilson Photograph Collection"
+      ).map(nameOnlyCollection)
+    )
   }
 
-  it should "apply nwdh tags from dataProvider" in {
-    val tagJson = parse("""
-      {
-        "pnx": {
-          "control": { "recordid": ["test-id"] },
-          "display": { "lds03": ["Bushnell University"] }
-        },
-        "delivery": {}
-      }
-    """)
-    val expected = Seq(URI("nwdh"))
-    assert(extractor.tags(Document(tagJson)) === expected)
+  it should "map the title" in
+    assert(extractor.title(suu) === Seq("Building the Emery Canal"))
+
+  it should "map the date" in {
+    assert(extractor.date(weber) === Seq("1972-11-02").map(stringOnlyTimeSpan))
+    assert(extractor.date(suu) === Seq())
   }
+
+  it should "collapse a date range Primo has expanded into single years" in {
+    val record = withDisplay("creationdate", "1975; 1976; 1977")
+    assert(extractor.date(record) === Seq("1975-1977").map(stringOnlyTimeSpan))
+  }
+
+  it should "map the format" in
+    assert(extractor.format(weber).contains("photographs"))
+
+  it should "report the extent statements among the format values as extent" in {
+    assert(
+      extractor.extent(unlv) === Seq(
+        "3249 x 2122 pixels",
+        "5.42 x 3.54 inches",
+        "20,684,014 bytes"
+      )
+    )
+    assert(extractor.extent(reno) === Seq("4 pages"))
+    assert(extractor.extent(suu) === Seq())
+  }
+
+  it should "leave extent statements out of the format" in {
+    assert(extractor.format(unlv) === Seq("postcards"))
+    assert(extractor.format(reno) === Seq("Personal correspondence"))
+  }
+
+  it should "not construct a IIIF manifest the record does not give" in
+    assert(extractor.iiifManifest(byu) === Seq())
+
+
+  it should "map identifiers out of Primo's labelled form" in
+    assert(
+      extractor.identifier(suu) === Seq(
+        "Building the Emery Canal",
+        "http://contentdm.li.suu.edu/cdm/ref/collection/Emery/id/661",
+        "oai:contentdm.li.suu.edu:Emery/661"
+      )
+    )
+
+  it should "keep the three-letter code when a value names a language several ways" in {
+    assert(extractor.language(byu) === Seq("eng").map(nameOnlyConcept))
+    assert(extractor.language(weber) === Seq("eng").map(nameOnlyConcept))
+  }
+
+  it should "keep every language when one value names several" in {
+    def languages(value: String) =
+      extractor.language(withDisplay("language", value))
+    assert(languages("fre;eng") === Seq("fre", "eng").map(nameOnlyConcept))
+    assert(
+      languages("German; ger; ge; Syriac; syr; sy;") ===
+        Seq("ger", "syr").map(nameOnlyConcept)
+    )
+    assert(
+      languages("English; American Sign Language") ===
+        Seq("English", "American Sign Language").map(nameOnlyConcept)
+    )
+  }
+
+  it should "map coverage that names a place to place" in {
+    assert(extractor.place(unlv) === Seq("Death Valley").map(nameOnlyPlace))
+    assert(
+      extractor.place(utah) === Seq(
+        "Emigration Canyon (Utah)",
+        "Salt Lake County (Utah)"
+      ).map(nameOnlyPlace)
+    )
+    assert(extractor.temporal(utah) === Seq())
+  }
+
+  it should "map coverage that opens with a digit to temporal, and drop reproduction notes" in {
+    val record = withDisplay(
+      "coverage",
+      "1960s (1960 - 1969)",
+      "Las Vegas",
+      "Electronic reproduction;"
+    )
+    assert(extractor.place(record) === Seq("Las Vegas").map(nameOnlyPlace))
+    assert(
+      extractor.temporal(record) ===
+        Seq("1960s (1960 - 1969)").map(stringOnlyTimeSpan)
+    )
+  }
+
+  it should "not map the publisher, which is the repository or a credit line" in {
+    assert(extractor.publisher(uvu) === Seq())
+    assert(extractor.publisher(unlv) === Seq())
+  }
+
+  it should "map the type, naming Primo's text_resource as text" in {
+    assert(extractor.`type`(uvu) === Seq("text"))
+    assert(extractor.`type`(byu) === Seq("image"))
+  }
+
+  // UNLV's record is an image/tiff. Its type is not inferred from that.
+  it should "pass on a type of other as given" in {
+    assert(extractor.`type`(suu) === Seq("other"))
+    assert(extractor.`type`(unlv) === Seq("other"))
+  }
+
+  it should "report a rights value that is a rights URI as edmRights" in {
+    assert(
+      extractor.edmRights(utah) ===
+        Seq(URI("http://rightsstatements.org/vocab/CNE/1.0/"))
+    )
+    assert(
+      extractor.rights(utah) ===
+        Seq("http://rightsstatements.org/vocab/CNE/1.0/")
+    )
+  }
+
+  // What Classic's lds13 held, and what was published for these records in
+  // June 2026: http://rightsstatements.org/vocab/InC-EDU/1.0/ for both.
+  it should "read the rights URI out of a rights statement that contains one" in {
+    val inCopyrightEdu = Seq(URI("http://rightsstatements.org/vocab/InC-EDU/1.0/"))
+    assert(extractor.edmRights(uvu) === inCopyrightEdu)
+    assert(extractor.edmRights(weber) === inCopyrightEdu)
+  }
+
+  it should "keep the rights statement whole when it contains a rights URI" in
+    assert(
+      extractor.rights(uvu) === Seq(
+        "In Copyright - Educational Use Permitted: http://rightsstatements.org/vocab/InC-EDU/1.0/"
+      )
+    )
+
+  it should "not take a statement's other links for a rights URI" in {
+    // UNLV's statement links to its reproductions page.
+    assert(extractor.rights(unlv).head.contains("https://www.library.unlv.edu/"))
+    assert(extractor.edmRights(unlv) === Seq())
+    assert(extractor.rights(unlv).size === 2)
+    assert(extractor.rights(unlv).last === "Copyright Not Evaluated")
+  }
+
+  it should "leave the punctuation around a rights URI behind" in {
+    def edmRights(statement: String) =
+      extractor.edmRights(withDisplay("rights", statement))
+    assert(
+      edmRights("Free of known restrictions (http://rightsstatements.org/vocab/NoC-US/1.0/).") ===
+        Seq(URI("http://rightsstatements.org/vocab/NoC-US/1.0/"))
+    )
+    assert(
+      edmRights("See https://creativecommons.org/licenses/by-nc/4.0/; all other rights reserved") ===
+        Seq(URI("https://creativecommons.org/licenses/by-nc/4.0/"))
+    )
+    assert(edmRights("All rights reserved.") === Seq())
+  }
+
+  it should "report a rights URI once when a record states it twice" in {
+    val record = withDisplay(
+      "rights",
+      "http://rightsstatements.org/vocab/InC/1.0/",
+      "In Copyright: http://rightsstatements.org/vocab/InC/1.0/"
+    )
+    assert(
+      extractor.edmRights(record) ===
+        Seq(URI("http://rightsstatements.org/vocab/InC/1.0/"))
+    )
+  }
+
+  it should "name the repository the record is served from as the data provider" in {
+    assert(
+      extractor.dataProvider(suu) ===
+        Seq("Southern Utah University Digital Collections").map(nameOnlyAgent)
+    )
+    assert(
+      extractor.dataProvider(unlv) === Seq(
+        "University of Nevada, Las Vegas Digital Collections"
+      ).map(nameOnlyAgent)
+    )
+  }
+
+  it should "link to the record's own page" in {
+    assert(
+      extractor.isShownAt(suu) === Seq(
+        "http://contentdm.li.suu.edu/cdm/ref/collection/Emery/id/661"
+      ).map(stringOnlyWebResource)
+    )
+    // UNLV gives two links to the same item; the first is its own site's.
+    assert(
+      extractor.isShownAt(unlv) === Seq(
+        "https://special.library.unlv.edu/ark%3A/62930/d13775z3x"
+      ).map(stringOnlyWebResource)
+    )
+  }
+
+  it should "use only its own link and thumbnail when Primo has merged duplicates into it" in {
+    assert(
+      extractor.isShownAt(byuDedup) === Seq(
+        "http://contentdm.lib.byu.edu/cdm/ref/collection/BYUICampus/id/2223"
+      ).map(stringOnlyWebResource)
+    )
+    assert(
+      extractor.preview(byuDedup) === Seq(
+        "https://contentdm.lib.byu.edu/utils/getthumbnail/collection/BYUICampus/id/2223"
+      ).map(stringOnlyWebResource)
+    )
+  }
+
+  it should "map the thumbnail" in
+    assert(
+      extractor.preview(weber) ===
+        Seq("https://digital.weber.edu/thumb?id=143481").map(stringOnlyWebResource)
+    )
+
+  it should "not take a site logo for a thumbnail" in
+    assert(extractor.preview(reno) === Seq())
+
+  it should "name Mountain West Digital Library as the provider" in
+    assert(
+      extractor.provider(suu) === EdmAgent(
+        name = Some("Mountain West Digital Library"),
+        uri = Some(URI("http://dp.la/api/contributor/mwdl"))
+      )
+    )
 }
