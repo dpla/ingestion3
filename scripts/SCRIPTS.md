@@ -786,8 +786,8 @@ sits right on the edge of the 90-day window.
   Getty's OCP side (78,613 records) carries no usable facets at all.
 
 It keeps the aggregation from drifting; it does not guarantee DPLA holds every
-record a hub publishes. The real fix is Ex Libris lifting the offset cap or the
-hub providing a bulk feed.
+record a hub publishes. Ex Libris has said the offset cap will not be lifted,
+so the only real fix is the hub providing a bulk feed.
 
 ## Updating This Documentation
 
