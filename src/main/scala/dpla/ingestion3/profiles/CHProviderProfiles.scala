@@ -3,13 +3,16 @@ package dpla.ingestion3.profiles
 import dpla.ingestion3.harvesters.Harvester
 import dpla.ingestion3.harvesters.api._
 import dpla.ingestion3.harvesters.file._
-import dpla.ingestion3.harvesters.oai.LocalOaiHarvester
+import dpla.ingestion3.harvesters.oai.{IthakaOaiHarvester, LocalOaiHarvester}
 import dpla.ingestion3.mappers.providers._
+import dpla.ingestion3.mappers.providers.DartmouthMapping
 
 class IthakaProfile extends XmlProfile {
   type Mapping = IthakaMapping
 
-  override def getHarvester: Class[_ <: Harvester] = classOf[LocalOaiHarvester]
+  // JSTOR/Ithaka uses a two-step OAI harvest (OAI + Medias resolution); the harvest
+  // type "ithaka.oai" selects IthakaOaiHarvester in HarvestExecutor.buildHarvester.
+  override def getHarvester: Class[_ <: Harvester] = classOf[IthakaOaiHarvester]
   override def getMapping = new IthakaMapping
 }
 
@@ -61,12 +64,17 @@ class FlProfile extends JsonProfile {
   override def getMapping = new FlMapping
 }
 
-/** J. Paul Getty Trust Currently down; Primo errors.
+/** J. Paul Getty Trust.
+  *
+  * Harvested by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]], which
+  * looks up known record ids one at a time. Paging by offset cannot work here:
+  * one query reaches at most ~2,999 of Getty's ~101,400 records, and Ex Libris
+  * has said that cap will not be lifted.
   */
 class GettyProfile extends JsonProfile {
   type Mapping = GettyMapping
 
-  override def getHarvester: Class[_ <: Harvester] = classOf[GettyHarvester]
+  override def getHarvester: Class[_ <: Harvester] = classOf[PrimoRefreshHarvester]
   override def getMapping = new GettyMapping
 }
 
@@ -141,6 +149,18 @@ class IaProfile extends JsonProfile {
   override def getMapping = new IaMapping
 }
 
+/** Kentucky
+  * Dead hub. Profile based on migration from ingestion1; kept so the legacy
+  * harvest can be re-mapped (#829).
+  */
+class KyProfile extends JsonProfile {
+  type Mapping = KentuckyRetconMapping
+
+  override def getHarvester: Class[_ <: Harvester] =
+    classOf[DplaJsonlFileHarvester]
+  override def getMapping = new KentuckyRetconMapping
+}
+
 /** Library of Congress
   */
 class LocProfile extends JsonProfile {
@@ -151,6 +171,18 @@ class LocProfile extends JsonProfile {
   override def getMapping = new LcRetconMapping
 }
 
+/** Digital Maine
+  * Hub has gone out of comms. Profile based on migration from ingestion1;
+  * kept so the legacy harvest can be re-mapped (#829).
+  */
+class MeProfile extends JsonProfile {
+  type Mapping = MaineRetconMapping
+
+  override def getHarvester: Class[_ <: Harvester] =
+    classOf[DplaJsonlFileHarvester]
+  override def getMapping = new MaineRetconMapping
+}
+
 /** Massachusetts - Digital Commonwealth
   */
 class MaProfile extends XmlProfile {
@@ -158,6 +190,16 @@ class MaProfile extends XmlProfile {
 
   override def getHarvester: Class[_ <: Harvester] = classOf[LocalOaiHarvester]
   override def getMapping = new MaMapping
+}
+
+/** Dartmouth Libraries. MODS harvested from the live OAI-PMH feed (localoai).
+  * See docs/ingestion/dartmouth-mapping-draft.md.
+  */
+class DartmouthProfile extends XmlProfile {
+  type Mapping = DartmouthMapping
+
+  override def getHarvester: Class[_ <: Harvester] = classOf[LocalOaiHarvester]
+  override def getMapping = new DartmouthMapping
 }
 
 /** Digital Maryland
@@ -187,13 +229,17 @@ class MiProfile extends XmlProfile {
   override def getMapping = new MichiganMapping
 }
 
-/** Mississippi Hub
+/** Mississippi Hub.
+  *
+  * Harvested by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]].
+  * Paging by offset cannot work here: the hub's API key is served on Primo's
+  * guest tier, which refuses `offset + limit > 500`.
   */
 class MississippiProfile extends JsonProfile {
   type Mapping = MississippiMapping
 
   override def getHarvester: Class[_ <: Harvester] =
-    classOf[MississippiHarvester]
+    classOf[PrimoRefreshHarvester]
   override def getMapping = new MississippiMapping
 }
 

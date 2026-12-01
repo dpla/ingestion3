@@ -23,7 +23,6 @@ class StringNormalizations {
       iiifManifest = record.iiifManifest.map(enrichUri),
       intermediateProvider = record.intermediateProvider.map(enrichEdmAgent),
       isShownAt = enrichEdmWebResource(record.isShownAt),
-      `object` = record.`object`.map(enrichEdmWebResource),
       preview = record.preview.map(enrichEdmWebResource),
       provider = enrichEdmAgent(record.provider)
     )

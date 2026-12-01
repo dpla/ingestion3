@@ -1,0 +1,155 @@
+name: Discover Primo ids
+
+# Banks record ids that Primo hubs have added recently.
+#
+# Hubs on the id-lookup harvest path (see docs/ingestion/README_INGESTS.md) can
+# only learn about new ids through Primo's `newrecords` facet, which reaches back
+# a fixed window -- 90 days at most. A record added more than one window before
+# the next harvest is invisible to it, permanently. The harvests run quarterly at
+# best, so discovery has to run on its own, far more often, to keep the window
+# from ever being the binding constraint.
+#
+# This is a trigger only: the work runs on the ingest EC2 via SSM, the same as
+# every other ingest task. Nothing is harvested here -- ids are written to
+# S3 and picked up by the next full harvest.
+
+on:
+  schedule:
+    # Mondays 09:00 UTC. Weekly against a 90-day window leaves ~12x margin, so a
+    # missed run (or three) costs nothing.
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+    inputs:
+      hub:
+        description: "Hub short name, or 'all' for every hub with discovery enabled"
+        required: false
+        default: "all"
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  # Never let a manual run overlap the schedule: both would hit the partner's
+  # endpoint at once, and the box-side flock would just make one wait anyway.
+  group: discover-ids
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      AWS_REGION: us-east-1
+      # Never interpolate ${{ }} directly into a shell command: the value would be
+      # substituted before the shell parses the line, so anything quote-breaking in
+      # it executes. Carried as environment variables and quoted at use instead.
+      HUB: ${{ inputs.hub || 'all' }}
+      INSTANCE_ID: ${{ secrets.INGEST_INSTANCE_ID }}
+    steps:
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          # `hub` is dispatch input and reaches a shell on the ingest box, so it is
+          # checked against a strict character set and nothing else. Fails closed.
+          # It must also start with a letter or digit: quoted or not, discover.sh
+          # reads a leading `-` as an option, and `--help` exits 0 having done
+          # nothing.
+          case "$HUB" in
+            "" | [!a-z0-9]* | *[!a-z0-9_-]* )
+              echo "Refusing to run: hub must match [a-z0-9][a-z0-9_-]* (got '$HUB')" >&2
+              exit 1 ;;
+          esac
+          if [ -z "$INSTANCE_ID" ]; then
+            echo "Refusing to run: repository secret INGEST_INSTANCE_ID is not set" >&2
+            exit 1
+          fi
+          echo "hub=$HUB"
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::283408157088:role/github-actions-ingestion3
+          aws-region: us-east-1
+
+      - name: Send discovery command to the ingest box
+        id: send
+        run: |
+          set -euo pipefail
+          # $HUB has been validated to [a-z0-9][a-z0-9_-]* above, so it cannot
+          # break out of the quoting here. Built with jq rather than string-concatenated JSON
+          # so the escaping is the tool's problem and not ours.
+          params=$(jq -nc --arg hub "$HUB" \
+            '{commands: ["sudo -u ec2-user bash -lc " + ("cd /home/ec2-user/ingestion3 && ./scripts/discover.sh " + $hub | @sh)]}')
+          # executionTimeout is what SSM enforces on the box. The wait below
+          # outlasts it, so the wait always ends on a status SSM has settled.
+          params=$(printf '%s' "$params" | jq -c '. + {executionTimeout: ["2700"]}')
+          cmd=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "id discovery ($HUB)" \
+            --parameters "$params" \
+            --query "Command.CommandId" --output text)
+          echo "command_id=$cmd" >> "$GITHUB_OUTPUT"
+          echo "Sent SSM command $cmd"
+
+      - name: Wait for it to finish
+        id: wait
+        env:
+          CMD_ID: ${{ steps.send.outputs.command_id }}
+        run: |
+          set -euo pipefail
+          cmd="$CMD_ID"
+          # Poll the ORIGINAL command id. Firing fresh SSM commands to check on a
+          # run only queues them behind it. The wait is bounded by the clock,
+          # not by a count of polls, so slow status calls cannot push it past
+          # the job's 60 minutes: 50 minutes is beyond the 45-minute
+          # executionTimeout and leaves the steps below time to report. Each
+          # call is itself capped, and the status exported is the last one
+          # observed.
+          deadline=$(( $(date +%s) + 3000 ))
+          while :; do
+            status=$(aws ssm get-command-invocation \
+              --cli-connect-timeout 10 --cli-read-timeout 20 \
+              --command-id "$cmd" \
+              --instance-id "$INSTANCE_ID" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            case "$status" in
+              Success|Failed|Cancelled|TimedOut) break ;;
+            esac
+            [ "$(date +%s)" -lt "$deadline" ] || break
+            sleep 15
+          done
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          echo "Final status: $status"
+
+      - name: Show output
+        if: always()
+        env:
+          CMD_ID: ${{ steps.send.outputs.command_id }}
+        run: |
+          # Output only. The run's result is the status the wait step settled
+          # on, reported once below; a second reading here could disagree with it.
+          aws ssm get-command-invocation \
+            --cli-connect-timeout 10 --cli-read-timeout 30 \
+            --command-id "$CMD_ID" \
+            --instance-id "$INSTANCE_ID" \
+            --query "{Out:StandardOutputContent,Err:StandardErrorContent}" \
+            --output text || true
+
+      - name: Fail the run when discovery did not complete
+        if: steps.wait.outputs.status != 'Success'
+        env:
+          RESULT: ${{ steps.wait.outputs.status }}
+        run: |
+          case "$RESULT" in
+            Failed|Cancelled|TimedOut)
+              echo "Discovery ended as $RESULT." >&2
+              echo "discover.sh posts the details to Slack when it fails." >&2 ;;
+            *)
+              # Not a failure of discovery: we stopped watching before SSM settled.
+              echo "Stopped waiting while the command was still '$RESULT'." >&2
+              echo "It may still be running on the ingest box; check the SSM command above." >&2 ;;
+          esac
+          exit 1

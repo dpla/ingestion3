@@ -22,12 +22,20 @@ object CHProviderRegistry {
   }
 
   private val registry = Map(
+    // JSTOR (rebranded from Artstor). All three short names resolve to the same
+    // profile: "jstor" is the current slug; "artstor"/"ithaka" are retained aliases
+    // so historical invocations and the retired-in-place artstor config still map.
+    // DPLA item ids are unaffected — IthakaMapping salts ids with a fixed "artstor"
+    // getProviderName regardless of which slug runs the ingest.
+    "jstor" -> new IthakaProfile,
     "artstor" -> new IthakaProfile,
     "ithaka" -> new IthakaProfile,
     "bhl" -> new BhlProfile,
     "bpl" -> new MaProfile,
     "community-webs" -> new CommunityWebsProfile,
     "ct" -> new CtProfile,
+    "dartmouth" -> new DartmouthProfile,
+
     "dc" -> new DcProfile,
     "florida" -> new FlProfile,
     "georgia" -> new DlgProfile,
@@ -40,7 +48,9 @@ object CHProviderRegistry {
     "il" -> new IlProfile,
     "indiana" -> new InProfile,
     "jh3" -> new Jh3Profile,
+    "kentucky" -> new KyProfile,
     "lc" -> new LocProfile,
+    "maine" -> new MeProfile,
     "maryland" -> new MarylandProfile,
     "mi" -> new MiProfile,
     "minnesota" -> new MdlProfile,

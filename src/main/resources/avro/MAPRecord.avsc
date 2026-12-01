@@ -974,45 +974,6 @@
       }
     },
     {
-      "name": "object",
-      "type": [
-        "null",
-        {
-          "name": "ObjectEdmWebResource",
-          "type": "record",
-          "fields": [
-            {
-              "name": "uri",
-              "type": "string"
-            },
-            {
-              "name": "fileFormat",
-              "type": {
-                "name": "fileFormatsArray",
-                "type": "array",
-                "items": "string"
-              }
-            },
-            {
-              "name": "dcRights",
-              "type": {
-                "name": "dcRightsArray",
-                "type": "array",
-                "items": "string"
-              }
-            },
-            {
-              "name": "edmRights",
-              "type": [
-                "null",
-                "string"
-              ]
-            }
-          ]
-        }
-      ]
-    },
-    {
       "name": "preview",
       "type": [
         "null",
@@ -1184,6 +1145,12 @@
         "null",
         "string"
       ]
+    },
+    {
+      "name": "harvestDate",
+      "type": ["null", "string"],
+      "default": null,
+      "doc": "ISO-8601 timestamp of when the record was originally harvested from the provider"
     },
     {
       "name": "mediaMaster",

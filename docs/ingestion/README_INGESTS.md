@@ -105,23 +105,24 @@ Bringing up the Vagrant EC2 instance is not always required. You can run a lot o
 ## Exceptions and unusual ingests
 Not all ingests are fire and forget, some require a bit of massaging before we can successfully harvest their data.
 ### Firewalled endpoints
-Some hubs have their feed endpoints behind a firewall so the harvests needs to be run while behind out VPN. I've been meaning to try and get the EC2 instance behind the VPN but that work is not a high priority right now because we have a workaround (run locally behind VPN). Hubs which need to be harvested will on the VPN
-- Illinois
-- Indiana
+No hub currently needs a VPN or a local harvest. A few hubs restrict their endpoint by IP address and are handled on the ingest EC2: Indiana allowlists the EC2's own egress IP (`52.2.32.179`), and getty and njde are routed through a Tailscale exit node by `ingest.sh`. See [Firewalled endpoints](../../README.md#firewalled-endpoints) in the main README.
 
 ### Community Webs
-Internet Archive Community Webs sends a SQLite database. Use the automated scripts to export, validate, and harvest:
+Internet Archive Community Webs sends a SQLite database. From the repo root:
 
-**Automated (recommended):**
-1. Place the `*.db` file in `$DPLA_DATA/community-webs/originalRecords/`
-2. Run: `./scripts/harvest/community-webs-ingest.sh --full --update-conf`
-   - This exports the DB to JSONL, validates schema, zips, updates i3.conf, harvests, and runs the full pipeline (mapping + enrichment + jsonl)
+```shell
+./venv/bin/python ingest_pipeline_python/special_cases/community-webs/copy_cw.py ~/Downloads/community-webs.sqlite3
+```
 
-**Manual (if needed):**
-- Install `jq` and `sqlite3`: `brew install jq sqlite3` / `apt install jq sqlite3`
-1. Export: `./scripts/harvest/community-webs-export.sh --db=/path/to/file.db --update-conf`
-2. Harvest: `./scripts/harvest.sh community-webs`
-3. Pipeline: `./scripts/ingest.sh community-webs --skip-harvest`
+This checks the file and copies it to S3. Then run the ingest on the newest copied file:
+
+```shell
+./venv/bin/python ingest_pipeline_python/special_cases/community-webs/launch_cw.py
+```
+
+This runs export, harvest, mapping, enrichment, JSON-L and the safety check on EC2, with Slack reporting each stage. When it finishes, it shows the counts and contacts and asks whether to sync the JSON-L to S3 and email the hub. If the >5% safety check blocked the run, it says so and asks the same question.
+
+If you answer no or close the terminal, send later with `launch_cw.py --send`, or `--send --force` for a blocked run. No `i3.conf` edit is needed per delivery: `community-webs.harvest.endpoint` stays at `.../community-webs/originalRecords/`.
 
 See [scripts/SCRIPTS.md](../../scripts/SCRIPTS.md) for `community-webs-export.sh` and `community-webs-ingest.sh` options.
 ### Digital Virginias
@@ -134,6 +135,48 @@ Digital Virginias uses [multiple Github repositories](https://github.com/dplava)
 ```
 
 Then execute the harvest after updating the `virginas.harvest.endpoint` value in `i3.conf`
+
+### Primo hubs (Getty, Mississippi)
+The Ex Libris Primo Search API caps how deep one query can page — 2,999 records
+for Getty, 500 for Mississippi — so an offset-paging harvest silently returns the
+first page or three **and reports success**. That is how a 98% Getty shortfall
+reached production in February 2026.
+
+Both hubs are therefore harvested by `PrimoRefreshHarvester`, which looks up
+every known record id directly. Nothing special to run — `./scripts/ingest.sh
+<hub>` handles it. A hub needs only its view and base query in `i3.conf`; how to
+look a record up, how deep a query may page and how to slice an oversized result
+are worked out against the tenant on each run. The detail is in
+[scripts/SCRIPTS.md](../../scripts/SCRIPTS.md) under "Primo hubs".
+
+Things to know:
+
+- **The seed is automatic.** It is the newest completed harvest under
+  `$DPLA_DATA/<hub>/harvest/` plus every id banked by discovery under
+  `$DPLA_DATA/<hub>/discovery/`. Each ingest's output seeds the next one.
+
+  **A hub's first run on this path must be given `<hub>.harvest.seed`
+  explicitly** — a harvest activity directory, or a newline-delimited id file
+  ending `.txt` or `.ids`. Remove it once a harvest has completed.
+- **New records come from discovery.** `scripts/discover.sh` asks the tenant's
+  `newrecords` facet for the last 90 days of additions and banks the ids. It runs
+  weekly from GitHub Actions for hubs with `harvest.discovery.enabled = true`,
+  and every harvest runs it once before looking anything up.
+- **The record count is checked against the hub's published total.** The
+  harvester reads `info.total` for `harvest.query` at the end of the run. Up to
+  the tolerance short — 0.5% unless `harvest.lookup.maxShortfall` sets another —
+  logs a `<HUB> TALLY GAP` warning; more than that fails the harvest.
+  `<HUB> TALLY NOT VERIFIED` means the total could not be read and the count was
+  not compared.
+- **A `DISCOVERY GAP`, `DISCOVERY INCOMPLETE` or `DISCOVERY FAILED` warning means
+  the harvest is not complete**, even though it did not fail.
+- **This is a workaround.** `newrecords` only sees records that are new to Primo,
+  so a record that already existed and was later added to what the hub publishes
+  to DPLA is never discovered; the tally check is the only thing that notices.
+  A gap above the tolerance fails the harvest, a smaller one is only a
+  `TALLY GAP` warning, and neither happens if the total could not be read. It
+  limits drift; it does not prevent it or guarantee completeness. Ex Libris has said
+  the cap will not be lifted, so the only real fix is the hub providing a bulk feed.
 
 ### NARA
 Please see the [NARA specific documentation](README_NARA.md)
