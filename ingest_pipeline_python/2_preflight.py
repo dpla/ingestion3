@@ -1188,7 +1188,7 @@ def main():
 
     # Fail fast: if a hub was named but has no endpoint in conf, don't let
     # check_endpoint(None, ...) silently pass.
-    # Exception: api-type hubs (e.g. mwdl, ia) may have their endpoint
+    # Exception: api-type hubs (e.g. ia) may have their endpoint
     # hardcoded in the harvester class — skip the check rather than failing.
     # (Deferred lookups skip this check here — they validate after EC2 starts.)
     if hub and run_endpoint_check and endpoint is None and not _defer_conf_lookup:

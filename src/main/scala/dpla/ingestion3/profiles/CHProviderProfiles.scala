@@ -262,12 +262,31 @@ class MtProfile extends XmlProfile {
   override def getMapping = new MtMapping
 }
 
-/** Mountain West Digital Library
+/** Mountain West Digital Library.
+  *
+  * MWDL moved from Primo Classic to Primo VE in August 2026 and is harvested
+  * by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]]. It is on hold
+  * until that harvest is set up: `i3.conf` has no view or seed for it yet.
+  *
+  * The Primo Classic harvester (in use until August 2026) asked Primo to leave
+  * six things out, and the VE harvest has to do the same before MWDL is
+  * published again:
+  *
+  *   - collection-level records (`facet_rtype,exact,collections`)
+  *   - University of Utah Theses and Dissertations
+  *   - Utah Valley University Student Theses Collection
+  *   - Harvard Peabody Site Reports
+  *   - Westminster College Institutional Repository
+  *   - Salt Lake Community College Digital Archives
+  *
+  * The five collections were named by `facet_local1` (the last by
+  * `facet_local4`). VE's facet names for them are not yet known.
   */
 class MwdlProfile extends JsonProfile {
   type Mapping = MwdlMapping
 
-  override def getHarvester: Class[_ <: Harvester] = classOf[MwdlHarvester]
+  override def getHarvester: Class[_ <: Harvester] =
+    classOf[PrimoRefreshHarvester]
   override def getMapping = new MwdlMapping
 }
 
