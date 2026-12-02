@@ -211,7 +211,7 @@ class MississippiMapping
       .filter(_.nonEmpty)
 
   private val rightsUriInText =
-    """https?://(?:www\.)?(?:rightsstatements\.org|creativecommons\.org)/[^\s"<>;]+""".r
+    """https?://(?:www\.)?(?:rightsstatements\.org|creativecommons\.org)/[^\s"'<>;]+""".r
 
   private val otherRelationship = "$$Cother_relationship$$V"
   private val housedAtPrefix = "Item housed at "

@@ -159,6 +159,19 @@ class MississippiMappingTest extends AnyFlatSpec with BeforeAndAfter {
     assert(extractor.edmRights(egroveRightsLink) === expected)
   }
 
+  it should "extract edmRights from a link written with single quotes" in {
+    // Not a harvested record: no record in the December 2026 harvest has this form.
+    val singleQuoted = Document(
+      parse(
+        """{"pnx": {"display": {"rights": [
+          "<a href='http://rightsstatements.org/vocab/InC/1.0/'>In copyright</a>"
+        ]}}}"""
+      )
+    )
+    val expected = Seq(URI("http://rightsstatements.org/vocab/InC/1.0/"))
+    assert(extractor.edmRights(singleQuoted) === expected)
+  }
+
   it should "keep the whole statement as rights when the URI is inside it" in {
     val expected = Seq(
       "<a href=\"http://rightsstatements.org/vocab/InC/1.0/\" title=\"\">In copyright</a>. For permission to duplicate, repost, or otherwise re-use these images, please contact the Blues Archive."

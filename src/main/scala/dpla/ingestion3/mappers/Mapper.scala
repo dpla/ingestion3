@@ -180,7 +180,7 @@ trait Mapper[T, +E] extends IngestMessageTemplates {
       }
 
       URI(normalized)
-    })
+    }).distinct // one URI given in two forms is one value, not two
   }
 
   /** Performs validation checks against dataProvider If more than one value was
