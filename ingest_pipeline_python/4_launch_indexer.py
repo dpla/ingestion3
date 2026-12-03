@@ -690,7 +690,7 @@ def monitor_cluster(cluster_id):
             # Hourly heartbeat while RUNNING
             if state == "RUNNING" and time.time() - last_heartbeat >= HEARTBEAT_INTERVAL:
                 print()
-                slack_notify(f":beating_heart: *sparkindexer still running* — `{cluster_id}`\nElapsed: {elapsed_h:.1f}h (~{pct}% through expected window)")
+                slack_notify(f":heartbeat: *sparkindexer still running* — `{cluster_id}`\nElapsed: {elapsed_h:.1f}h (~{pct}% through expected window)")
                 last_heartbeat = time.time()
 
             if state == "TERMINATED":
