@@ -1553,6 +1553,9 @@ main() {
     if [[ -f "$TEST_DIR/test-launch-ingest-delivery.py" ]]; then
         run_test "3_launch_ingest.py --delivery tests" "python3 '$TEST_DIR/test-launch-ingest-delivery.py'"
     fi
+    if [[ -f "$TEST_DIR/test-pipeline-preflights.py" ]]; then
+        run_test "preflight, indexer, post-indexer and monthly batch checks" "python3 '$TEST_DIR/test-pipeline-preflights.py'"
+    fi
     if [[ -f "$TEST_DIR/test-mississippi-scripts.py" ]]; then
         run_test "Mississippi harvest/refresh script tests" "python3 '$TEST_DIR/test-mississippi-scripts.py'"
     fi

@@ -151,7 +151,10 @@ Lists all hubs scheduled for the month from `i3.conf`, with harvest types, speci
 python3 2_preflight.py --hub <hub>
 ```
 
-Checks the EC2 instance state, repo freshness on EC2 (`ingestion3` + `ingestion3-conf`), JAR freshness, disk space, and reachability of the hub's harvest endpoint. Starts the instance automatically if it's stopped. Without `--hub` it prompts for one. For special-case hubs it says which runbook to follow instead.
+Checks the EC2 instance state, repo freshness on EC2 (`ingestion3` + `ingestion3-conf`), JAR freshness, disk space, and the hub's harvest endpoint. Starts the instance automatically if it's stopped. Without `--hub` it prompts for one. For special-case hubs it says which runbook to follow instead.
+
+- It won't reset a repo or rebuild the JAR on the box while the pipeline is running there (an ingest, harvest, remap, S3 sync, prune, NARA/Community Webs run or monthly batch). That would change the code under the run. It fails instead; rerun once the box is free.
+- For a file hub with an S3 bucket, it asks the harvest's own delivery picker (`resolve_file_delivery.py`) which delivery it would read. It fails only when the harvest would: nothing in the bucket, or the newest delivery is already published. A delivery from an earlier month that hasn't been published passes, with a warning.
 
 Flag options:
 ```bash
@@ -239,7 +242,13 @@ Once all hubs for the month are ingested:
 python3 4_launch_indexer.py
 ```
 
-Runs pre-flight checks (no existing cluster, snapshot ages, batch output path, JAR freshness), launches the sparkindexer EMR cluster, monitors it with an hourly Slack heartbeat, then walks you through the Elasticsearch alias swap. Cluster takes **6–9 hours**.
+Runs pre-flight checks (no existing cluster, snapshot ages, JAR freshness, then batch output path), launches the sparkindexer EMR cluster, monitors it with an hourly Slack heartbeat, then walks you through the Elasticsearch alias swap. Cluster takes **6–9 hours**.
+
+- **Snapshot ages:** lists every indexed hub (not excluded in `i3.conf`) whose newest JSONL snapshot is over 45 days old, has none, or can't be listed, and asks before going on.
+- **JAR rebuild:** builds the box's sparkindexer checkout after resetting it to `origin/main`.
+- **Batch output:** deleting this month's `all.parquet` comes last, so aborting an earlier check never leaves it deleted.
+- **Alias swap:** checks the new index exists and isn't already live, and shows both doc counts. Non-interactive runs refuse to swap when the new index is empty or more than 5% smaller; check it, then run `--alias-swap-only`.
+- **Cleanup:** after the swap, deletes every `dpla-all-*` index except the new one and the one it replaced (the rollback). A partial index from an aborted run is deleted too.
 
 ```bash
 python3 4_launch_indexer.py --cluster-id j-XXXXX   # resume monitoring an existing cluster
@@ -260,9 +269,14 @@ python3 5_post_indexer.py
 
 Checks/rebuilds the batch JAR, launches the monthlybatch EMR cluster, and runs four Spark steps in sequence: `ParquetDump` → `JsonlDump` → `MqReports` → `Sitemap`. On completion it runs hub stats and the aviation/bws sitemaps on EC2, then runs the dpla-frontend GitHub Actions workflow that builds the provider-based hub sitemaps and waits for its result. A final Slack summary names any failed or stale output. Cluster takes **1–2 hours**.
 
+- **Batch JAR rebuild:** builds your local `batch-process-dpla-index` checkout only when it's on `main`, clean and at `origin/main` (after a fetch), since the JAR goes straight to production.
+- **Hub stats:** resets the box's ingestion3 to `origin/main` first, unless the pipeline is running there; then it runs hub stats on the code already on the box and says so in Slack.
+- **Final checks:** outputs must be from the day the run started or later (for `--cluster-id`, the day the cluster was created), so a run that goes past midnight isn't reported stale.
+
 ```bash
 python3 5_post_indexer.py --cluster-id j-XXXXX   # resume monitoring
 python3 5_post_indexer.py --skip-preflight        # skip JAR check
+python3 5_post_indexer.py --verify-only --since 2026-12-03   # recheck the outputs of a run started that day
 ```
 
 ---
@@ -403,7 +417,7 @@ Downloads the repos to EC2 and updates `virginias.harvest.endpoint` in your loca
 | `helper_scripts/onboarding.py` | First-time setup |
 | `helper_scripts/skip_safety_check.py` | Publish an ingest the >5% safety check blocked, after you've reviewed the drop |
 | `helper_scripts/takedown.py` | Take items down from dp.la and the S3 master dataset |
-| `helper_scripts/run_monthly_batch.py` | Launch all of a month's standard hubs in sequence (used by the Monthly Hub Batch workflow) |
+| `helper_scripts/run_monthly_batch.py` | Launch all of a month's standard hubs in sequence (used by the Monthly Hub Batch workflow). Skips hubs with a JSONL snapshot in S3 dated this month (looked up under the hub's S3 folder, e.g. `hathitrust/` for `hathi`), and won't launch while the pipeline is running on the box |
 | `helper_scripts/file_deliveries.py` | Show the newest S3 delivery each file hub's next harvest would read (read-only) |
 | `helper_scripts/resolve_file_delivery.py` | Not run directly: picks a file hub's delivery at harvest time for `ingest.sh` / `harvest.sh` (see `scripts/SCRIPTS.md`, "File hubs: which delivery is harvested") |
 

@@ -16,6 +16,7 @@ Usage:
     python3 5_post_indexer.py
     python3 5_post_indexer.py --cluster-id j-XXXXX   # resume monitoring
     python3 5_post_indexer.py --skip-preflight        # skip JAR check
+    python3 5_post_indexer.py --verify-only --since 2026-12-03   # recheck outputs of a run started that day
 """
 
 import base64
@@ -29,6 +30,9 @@ import tempfile
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from helper_scripts.hub_conf import PIPELINE_PROCS_CMD  # noqa: E402
 
 # ---------- config ----------
 REGION             = "us-east-1"
@@ -192,9 +196,39 @@ def confirm(msg, default_yes=True):
 
 # ---------- Step 1: JAR check ----------
 
+def batch_repo_problem():
+    """Why the local batch repo can't be built for production ('' if it can):
+    it must be on main, clean, and at origin/main after a fetch."""
+    def git(*args):
+        r = subprocess.run(["git", "-C", BATCH_REPO_DIR, *args], capture_output=True, text=True)
+        return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+    if not os.path.isdir(os.path.join(BATCH_REPO_DIR, ".git")):
+        return f"{BATCH_REPO_DIR} isn't a git checkout of batch-process-dpla-index (set BATCH_REPO_DIR in .env)."
+    rc, _, err = git("fetch", "origin")
+    if rc != 0:
+        return f"git fetch failed in {BATCH_REPO_DIR}: {err}"
+    _, branch, _ = git("rev-parse", "--abbrev-ref", "HEAD")
+    if branch != "main":
+        return f"{BATCH_REPO_DIR} is on '{branch}', not main."
+    _, dirty, _ = git("status", "--porcelain")
+    if dirty:
+        return f"{BATCH_REPO_DIR} has uncommitted changes."
+    _, head, _ = git("rev-parse", "HEAD")
+    _, remote, _ = git("rev-parse", "origin/main")
+    if head != remote:
+        return f"{BATCH_REPO_DIR} main isn't at origin/main (git reset --hard origin/main there, or pull)."
+    return ""
+
+
 def rebuild_jar():
-    """Build batch JAR locally and upload to S3."""
-    info(f"Building batch JAR locally in {BATCH_REPO_DIR} (~5-10 min)...")
+    """Build batch JAR locally from origin/main and upload to S3."""
+    problem = batch_repo_problem()
+    if problem:
+        bad(f"Not building the batch JAR: {problem}")
+        info("The JAR goes straight to production, so it's only built from an up-to-date, clean main.")
+        sys.exit(1)
+    info(f"Building batch JAR locally in {BATCH_REPO_DIR} from main (~5-10 min)...")
     slack_notify(":hammer: *batch JAR rebuild started* — running `sbt assembly` locally.")
 
     result = subprocess.run(
@@ -244,7 +278,7 @@ def check_jar_freshness(non_interactive=False):
             else:
                 print()
                 print("  Options:")
-                print("    r) Rebuild JAR on EC2 and upload to S3 (~5-10 min)")
+                print("    r) Rebuild JAR locally from batch-process-dpla-index main and upload to S3 (~5-10 min)")
                 print("    p) Proceed with existing JAR")
                 print("    a) Abort")
                 try:
@@ -354,13 +388,14 @@ def launch_cluster(non_interactive=False):
     info(f"Conf SHA (origin/master): {conf_sha}")
     info(f"Excluding {len(excluded)} hub(s): {excluded_arg or 'none'}")
 
-    # Remove any stale per-hub export dirs for excluded hubs before the batch runs,
-    # so they don't linger in the public export prefix.
-    if excluded:
-        cleanup_stale_excluded_exports(excluded)
-
     if not non_interactive:
         confirm("Launch the batch cluster now?")
+
+    # Remove any stale per-hub export dirs for excluded hubs before the batch runs,
+    # so they don't linger in the public export prefix. After the confirm, so
+    # answering no changes nothing.
+    if excluded:
+        cleanup_stale_excluded_exports(excluded)
 
     # Build steps and cluster config as JSON, then pass to aws emr create-cluster
     # via SSM so it runs under the EC2 instance role (avoids iam:PassRole issues for local user)
@@ -586,6 +621,17 @@ def monitor_cluster(cluster_id):
         sys.exit(0)
 
 
+def cluster_created(cluster_id):
+    """Local datetime the EMR cluster was created, or None if it can't be read."""
+    out = aws(["emr", "describe-cluster", "--cluster-id", cluster_id,
+               "--query", "Cluster.Status.Timeline.CreationDateTime",
+               "--output", "text", "--region", REGION], check=False).strip()
+    try:
+        return datetime.fromisoformat(out).astimezone().replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
 def terminate_cluster(cluster_id):
     info(f"Terminating cluster {cluster_id}...")
     aws(["emr", "terminate-clusters", "--cluster-ids", cluster_id, "--region", REGION])
@@ -596,6 +642,29 @@ def terminate_cluster(cluster_id):
 
 def run_hub_stats():
     step(4, "Run hub stats")
+    busy = ""
+    try:
+        encoded = base64.b64encode(PIPELINE_PROCS_CMD.encode()).decode()
+        busy = ssm_run(INGEST_INSTANCE_ID,
+                       f"sudo -u ec2-user bash -lc 'echo {encoded} | base64 -d | bash'",
+                       timeout_seconds=30).strip()
+    except RuntimeError as e:
+        busy = f"(couldn't check: {tail(e, 200)})"
+    if busy:
+        warn("Not updating ingestion3 on EC2: the pipeline is running there "
+             "(or couldn't be checked), and a reset would change the code under it:")
+        for line in busy.splitlines()[:5]:
+            info(f"  {line[:160]}")
+        info("Running hub stats on the code already on the box.")
+        slack_notify(":warning: *post-indexer: skipped the git reset of ingestion3 on the ingest EC2* — "
+                     "an ingest is running there (or the check failed); hub stats ran on the code already there.")
+    else:
+        update_ingestion3_on_box()
+
+    _run_hub_stats_script()
+
+
+def update_ingestion3_on_box():
     info("Updating ingestion3 on EC2 (fetch + reset --hard)...")
     try:
         ssm_run(
@@ -610,6 +679,8 @@ def run_hub_stats():
         slack_notify(":warning: *post-indexer: git reset of ingestion3 on the ingest EC2 failed* — "
                      f"hub stats will run on old code.\n```{tail(e, 800)}```")
 
+
+def _run_hub_stats_script():
     # GA4 paging plus per-id ES resolution runs several minutes; a
     # first-run history backfill takes longer still. Full output goes to a
     # log file on the EC2; only the tail is echoed because SSM keeps just
@@ -731,30 +802,40 @@ def run_sitemaps():
 
 # ---------- Step 6: verify outputs ----------
 
-def check_s3_file_today(s3_path, label):
-    """Check that a specific S3 file exists and was modified today. Returns True/False."""
-    today = datetime.now().strftime("%Y-%m-%d")
+def check_s3_file_since(s3_path, label, since):
+    """Check that a specific S3 file exists and was modified on or after `since`
+    (YYYY-MM-DD, local time like `aws s3 ls`). Returns True/False."""
     ls = aws(["s3", "ls", s3_path, "--region", REGION], check=False)
     if not ls.strip():
         bad(f"{label}: NOT FOUND at {s3_path}")
         return False
     # Date is first field: "2026-05-09 15:11:55  573082 hub_stats.json"
     file_date = ls.strip().split()[0]
-    if file_date == today:
+    if file_date >= since:
         ok(f"{label}: {file_date} ✓")
         return True
-    else:
-        bad(f"{label}: found but last modified {file_date} (expected {today})")
-        return False
+    bad(f"{label}: found but last modified {file_date} (expected {since} or later)")
+    return False
 
 
-def verify_outputs(excluded: set | None = None, sitemap_problem=None):
-    """Check all outputs; post one Slack summary naming any problems. Returns them."""
+def stale_export_dirs(rows, since):
+    """Top-level export folders with any file older than `since` (YYYY-MM-DD).
+    rows are `aws s3 ls --recursive` lines split into [date, time, size, key],
+    keys like YYYY/MM/<dir>/..."""
+    return sorted({r[3].split("/")[2] for r in rows if r[0] < since and r[3].count("/") >= 2})
+
+
+def verify_outputs(excluded: set | None = None, sitemap_problem=None, started=None):
+    """Check all outputs; post one Slack summary naming any problems. Returns them.
+
+    Outputs must be written on or after the day the run started (default:
+    today), so a run that goes past midnight isn't reported stale, and the
+    export is looked for under the month the run started in."""
     step(6, "Verify S3 batch outputs")
-    now   = datetime.now()
-    today = now.strftime("%Y-%m-%d")
-    year  = now.year
-    month = f"{now.month:02d}"
+    started = started or datetime.now()
+    today = started.strftime("%Y-%m-%d")
+    year  = started.year
+    month = f"{started.month:02d}"
 
     problems = [sitemap_problem] if sitemap_problem else []
 
@@ -763,13 +844,13 @@ def verify_outputs(excluded: set | None = None, sitemap_problem=None):
     export_path = f"s3://dpla-provider-export/{year}/{month}/"
     out  = aws(["s3", "ls", export_path, "--recursive", "--region", REGION], check=False)
     rows = [r for r in (line.split(None, 3) for line in out.splitlines()) if len(r) == 4]
-    stale_dirs = sorted({r[3].split("/")[2] for r in rows if r[0] != today})  # key: YYYY/MM/<dir>/...
+    stale_dirs = stale_export_dirs(rows, today)
     if not any("/all.parquet/" in r[3] for r in rows):
         problems.append(f"provider export missing all.parquet at {export_path}")
     if stale_dirs:
-        problems.append(f"provider export not written today: {', '.join(stale_dirs)}")
+        problems.append(f"provider export not written since {today}: {', '.join(stale_dirs)}")
     if rows and not stale_dirs:
-        ok(f"Provider export: all files written today at {export_path} ✓")
+        ok(f"Provider export: all files written since {today} at {export_path} ✓")
 
     # Verify no stale excluded hub dirs remain in the export prefix.
     # Read exclusions from conf if not already passed in (handles --cluster-id resume path).
@@ -795,18 +876,18 @@ def verify_outputs(excluded: set | None = None, sitemap_problem=None):
                   for h in TAG_SITEMAP_HUBS})
     files.update({n: f"s3://dashboard-analytics/hub-stats/{n}"
                   for n in ("hub_stats.json", "hub_stats_bws.json", "item_data_providers.json")})
-    stale = [label for label, path in files.items() if not check_s3_file_today(path, label)]
+    stale = [label for label, path in files.items() if not check_s3_file_since(path, label, today)]
     if stale:
-        problems.append(f"not updated today: {', '.join(stale)}")
+        problems.append(f"not updated since {today}: {', '.join(stale)}")
 
     if problems:
         for p in problems:
             bad(p)
-        slack_notify(f":warning: *post-indexer done, with problems* ({today}):\n"
+        slack_notify(f":warning: *post-indexer done, with problems* (run started {today}):\n"
                      + "\n".join(f"• {p}" for p in problems))
     else:
         slack_notify(
-            f":tada: *post-indexer complete* — all outputs verified for {today} :white_check_mark:\n"
+            f":tada: *post-indexer complete* — all outputs verified since {today} :white_check_mark:\n"
             f"• Provider export: `{export_path}`\n"
             f"• Sitemaps: fresh\n"
             f"• Hub stats: fresh"
@@ -822,6 +903,9 @@ def main():
     parser.add_argument("--cluster-id",     help="Resume monitoring an existing monthlybatch cluster")
     parser.add_argument("--skip-preflight", action="store_true", help="Skip JAR freshness check")
     parser.add_argument("--verify-only",    action="store_true", help="Just run S3 output verification")
+    parser.add_argument("--since", metavar="YYYY-MM-DD",
+                        help="With --verify-only: the day the run started (default: today). "
+                             "Outputs must be from that day or later.")
     parser.add_argument(
         "--non-interactive", action="store_true",
         help="Non-interactive mode for CI/GitHub Actions: skip all prompts, "
@@ -835,12 +919,22 @@ def main():
     print(f"Time:   {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
 
     if args.verify_only:
-        if verify_outputs() and args.non_interactive:
+        try:
+            since = datetime.strptime(args.since, "%Y-%m-%d") if args.since else None
+        except ValueError:
+            sys.exit(f"--since must be YYYY-MM-DD, got {args.since!r}")
+        if verify_outputs(started=since) and args.non_interactive:
             sys.exit("[CI] Some post-indexer outputs failed or are stale.")
         return
+    if args.since:
+        sys.exit("--since only goes with --verify-only.")
 
+    # The day this run started: outputs are checked against it, not "today",
+    # since the batch plus sitemaps can run past midnight.
+    started = datetime.now()
     if args.cluster_id:
         print(f"\nResuming monitoring for cluster: {args.cluster_id}")
+        started = cluster_created(args.cluster_id) or started
         success = monitor_cluster(args.cluster_id)
     else:
         if not args.skip_preflight:
@@ -856,7 +950,7 @@ def main():
         confirm("Run hub stats and sitemaps anyway?", default_yes=False)
 
     run_hub_stats()
-    problems = verify_outputs(sitemap_problem=run_sitemaps())
+    problems = verify_outputs(sitemap_problem=run_sitemaps(), started=started)
 
     print()
     print("=" * 70)
