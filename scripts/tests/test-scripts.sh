@@ -330,6 +330,7 @@ test_syntax() {
         "harvest/fix-si.sh"
         "harvest/harvest-va.sh"
         "harvest/nara-ingest.sh"
+        "harvest/tn-delta-ingest.sh"
         "status/check-jsonl-sync.sh"
         "status/ingest-status.sh"
         "status/monitor-pipeline.sh"
@@ -411,6 +412,7 @@ test_common_sourcing() {
         "harvest/fix-si.sh"
         "harvest/harvest-va.sh"
         "harvest/nara-ingest.sh"
+        "harvest/tn-delta-ingest.sh"
         "status/check-jsonl-sync.sh"
     )
     
@@ -455,6 +457,7 @@ test_help_outputs() {
         "delete/delete-from-jsonl.sh"
         "ingest.sh"
         "harvest/nara-ingest.sh"
+        "harvest/tn-delta-ingest.sh"
         "communication/schedule.sh"
     )
     
@@ -879,6 +882,7 @@ test_scripts_use_run_entry() {
         "harvest.sh"
         "discover.sh"
         "jsonl.sh"
+        "harvest/tn-delta-ingest.sh"
     )
     
     for script in "${scripts[@]}"; do
@@ -938,6 +942,7 @@ test_referenced_script_paths() {
         "status/ingest-status.sh"
         "status/check-jsonl-sync.sh"
         "harvest/nara-ingest.sh"
+        "harvest/tn-delta-ingest.sh"
         "harvest/community-webs-ingest.sh"
         "harvest/community-webs-export.sh"
         "harvest/fix-si.sh"
@@ -1567,6 +1572,9 @@ main() {
     fi
     if [[ -f "$TEST_DIR/test-nara-gate.sh" ]]; then
         run_test "NARA resume and zero-delete gate tests" "'$TEST_DIR/test-nara-gate.sh'"
+    fi
+    if [[ -f "$TEST_DIR/test-tn-delta-ingest.sh" ]]; then
+        run_test "tn-delta-ingest.sh set check and base selection tests" "'$TEST_DIR/test-tn-delta-ingest.sh'"
     fi
     
     # Summary
