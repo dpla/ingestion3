@@ -93,7 +93,7 @@ jobs:
           PAYLOAD=$(jq -n --arg actor "$ACTOR" \
             --arg channel "${SLACK_CHANNEL:-C02HEU2L3}" \
             --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            '{channel: $channel, text: ":stop_sign: *Monthly batch killed* by \($actor) — <\($url)|View run>"}')
+            '{channel: $channel, text: ":octagonal_sign: *Monthly batch killed* by \($actor) — <\($url)|View run>"}')
           if [[ -n "${SLACK_BOT_TOKEN:-}" ]]; then
             RESP=$(curl -s --connect-timeout 5 --max-time 10 -X POST "https://slack.com/api/chat.postMessage" \
               -H "Authorization: Bearer $SLACK_BOT_TOKEN" \

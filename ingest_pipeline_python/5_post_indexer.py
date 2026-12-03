@@ -563,7 +563,7 @@ def monitor_cluster(cluster_id):
                 elapsed_h    = (time.time() - start_time) / 3600
                 current_step = next((s["Name"] for s in reversed(steps) if s["State"] == "RUNNING"), "?")
                 slack_notify(
-                    f":beating_heart: *monthlybatch still running* — `{cluster_id}`\n"
+                    f":heartbeat: *monthlybatch still running* — `{cluster_id}`\n"
                     f"Elapsed: {elapsed_h:.1f}h | Current step: {current_step}"
                 )
                 last_heartbeat = time.time()
