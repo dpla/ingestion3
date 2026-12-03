@@ -10,7 +10,8 @@ Usage:
 
 Pre-flight checks:
   1. No existing sparkindexer EMR cluster running
-  2. Hub snapshot ages (warns on any indexed hub whose newest JSONL is >45 days old)
+  2. Hub snapshot ages (warns on any active indexed hub with no JSONL snapshot
+     since its last scheduled month in i3.conf; on-hold hubs aren't checked)
   3. sparkindexer JAR freshness
   4. Batch output path doesn't already exist (deletes if confirmed; last, so
      aborting an earlier check never leaves it deleted)
@@ -81,7 +82,6 @@ S3_BATCH_BASE     = "dpla-provider-export"
 SPARKINDEXER_JAR  = "s3://dpla-sparkindexer/sparkindexer-assembly.jar"
 SPARKINDEXER_DIR  = "/home/ec2-user/sparkindexer"
 SPARKINDEXER_LOCAL_JAR = f"{SPARKINDEXER_DIR}/target/scala-2.12/sparkindexer-assembly.jar"
-STALE_DAYS        = 45
 POLL_SECONDS      = 300   # check cluster every 5 minutes
 
 
@@ -207,12 +207,42 @@ def newest_snapshot_date(listing):
     return max(dates) if dates else None
 
 
-def stale_snapshots(listings, now, stale_days=STALE_DAYS):
-    """From {hub: listing text or None (couldn't list)}, return
-    [(hub, problem)] for every hub whose newest snapshot is older than
-    stale_days, has no snapshot, or couldn't be checked."""
-    problems = []
+MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July",
+               "August", "September", "October", "November", "December"]
+
+
+def last_due_month(months, now):
+    """First day of the most recent scheduled month before now's month, or
+    None if the hub has no scheduled months. This month doesn't count: its
+    ingest may still be running."""
+    months = set(months)
+    for back in range(1, 13):
+        y, m = divmod(now.year * 12 + now.month - 1 - back, 12)
+        if m + 1 in months:
+            return datetime(y, m + 1, 1, tzinfo=timezone.utc)
+    return None
+
+
+def stale_snapshots(listings, now, schedules):
+    """Check each hub's newest snapshot against its i3.conf schedule.
+
+    listings:  {s3 hub name: `aws s3 ls <hub>/jsonl/` text, or None if it couldn't be listed}
+    schedules: {s3 hub name: (status, [months])}, from hub_schedules()
+
+    Returns (problems, skipped):
+      problems: [(hub, problem)] for active hubs with no snapshot since their
+                last scheduled month, with no snapshot at all, or that
+                couldn't be listed.
+      skipped:  {reason: [hubs]} for hubs that aren't checked: on hold, or no
+                scheduled months / not in i3.conf (those are still checked
+                for having a snapshot at all).
+    """
+    problems, skipped = [], {}
     for hub in sorted(listings):
+        status, months = schedules.get(hub, (None, []))
+        if status == "on-hold":
+            skipped.setdefault("on hold", []).append(hub)
+            continue
         listing = listings[hub]
         if listing is None:
             problems.append((hub, "couldn't list its jsonl/ folder"))
@@ -221,20 +251,29 @@ def stale_snapshots(listings, now, stale_days=STALE_DAYS):
         if date is None:
             problems.append((hub, "no JSONL snapshot"))
             continue
-        snap = datetime.strptime(date, "%Y%m%d").replace(tzinfo=timezone.utc)
-        age = (now - snap).days
-        if age > stale_days:
-            problems.append((hub, f"{age} days old  (last: {date[:4]}-{date[4:6]}-{date[6:]})"))
-    return problems
+        due = last_due_month(months, now)
+        if due is None:
+            reason = "not in i3.conf" if hub not in schedules else "no scheduled months"
+            skipped.setdefault(reason, []).append(hub)
+            continue
+        if date < due.strftime("%Y%m%d"):
+            problems.append((hub, f"last snapshot {date[:4]}-{date[4:6]}-{date[6:]}, "
+                                  f"nothing since its {MONTH_NAMES[due.month - 1]} {due.year} run"))
+    return problems, skipped
 
 
 def check_hub_snapshot_ages(non_interactive=False):
-    step(2, f"Check hub snapshot ages (warn if >{STALE_DAYS} days old)")
-    excluded, _ = get_excluded_hubs_from_conf()
+    step(2, "Check hub snapshot ages against their i3.conf schedules")
+    conf_text, _ = conf_from_origin()
+    excluded = excluded_hubs(conf_text)
+    schedules = hub_schedules(conf_text)
     hubs = [h for h in get_all_hubs() if h.lower() not in excluded]
 
     listings = {}
     for hub in hubs:
+        if schedules.get(hub, (None,))[0] == "on-hold":
+            listings[hub] = ""  # not checked; no need to list it
+            continue
         r = subprocess.run(
             ["aws"] + (["--profile", AWS_PROFILE] if AWS_PROFILE else [])
             + ["s3", "ls", f"s3://{S3_DATASET}/{hub}/jsonl/", "--region", REGION],
@@ -243,10 +282,12 @@ def check_hub_snapshot_ages(non_interactive=False):
         # Exit 1 with no error text is an empty or missing folder, not a failure.
         listings[hub] = r.stdout if r.returncode == 0 or not r.stderr.strip() else None
 
-    problems = stale_snapshots(listings, datetime.now(timezone.utc))
+    problems, skipped = stale_snapshots(listings, datetime.now(timezone.utc), schedules)
+    for reason, names in sorted(skipped.items()):
+        info(f"Not checked against a schedule ({reason}): {', '.join(names)}")
     if problems:
-        warn(f"{len(problems)} indexed hub(s) with a snapshot older than {STALE_DAYS} days, "
-             "or none that could be checked:")
+        warn(f"{len(problems)} indexed hub(s) behind their i3.conf schedule, "
+             "or with no snapshot that could be checked:")
         for hub, problem in problems:
             info(f"    {hub:<25} {problem}")
         info("The index rebuild uses each hub's newest snapshot as it is.")
@@ -255,7 +296,7 @@ def check_hub_snapshot_ages(non_interactive=False):
         else:
             confirm("Proceed anyway?", default_yes=False)
     else:
-        ok(f"All {len(hubs)} indexed hubs have a snapshot within {STALE_DAYS} days.")
+        ok(f"All {len(hubs)} indexed hubs are up to date with their schedules.")
 
 
 def check_batch_output(non_interactive=False):
@@ -394,23 +435,22 @@ def get_all_hubs():
     return [line.strip().rstrip("/").split()[-1] for line in out.splitlines() if line.strip().endswith("/")]
 
 
-def get_excluded_hubs_from_conf():
-    """Fetch origin and read i3.conf from origin/master; return (excluded_set, conf_sha).
+# Some hubs have a different short name in i3.conf vs their S3 prefix.
+# Same map as resolve_s3_prefix in scripts/common.sh.
+CONF_TO_S3 = {
+    "hathi":      "hathitrust",
+    "tn":         "tennessee",
+}
+
+
+def conf_from_origin():
+    """Fetch origin and read i3.conf from origin/master; return (conf_text, conf_sha).
 
     Reads from `git show origin/master:i3.conf` — never from the working tree —
-    so the exclusion list always reflects the committed conf, not a possibly stale
+    so the result always reflects the committed conf, not a possibly stale
     local checkout. Aborts the script if the repo is missing, the fetch fails, or
     the conf cannot be read.
-
-    Some hubs have a different short name in i3.conf vs their S3 prefix
-    (e.g. hathi → hathitrust, tn → tennessee). CONF_TO_S3 maps conf names
-    to their actual S3 prefix so exclusions work correctly either way.
     """
-    CONF_TO_S3 = {
-        "hathi":      "hathitrust",
-        "tn":         "tennessee",
-    }
-
     if not os.path.isdir(CONF_REPO):
         sys.exit(f"[ABORT] ingestion3-conf repo not found at {CONF_REPO}. "
                  "Clone it or set INGESTION3_CONF_REPO in .env.")
@@ -450,13 +490,46 @@ def get_excluded_hubs_from_conf():
     if show.returncode != 0:
         sys.exit(f"[ABORT] Could not read origin/master:i3.conf from {CONF_REPO}:\n{show.stderr.strip()}")
 
+    return show.stdout, conf_sha
+
+
+def excluded_hubs(conf_text):
+    """S3 names of hubs with included_in_index = false."""
     excluded = set()
-    for line in show.stdout.splitlines():
+    for line in conf_text.splitlines():
         m = re.match(r'^([\w-]+)\.included_in_index\s*=\s*false', line.strip())
         if m:
             name = m.group(1).lower()
             excluded.add(CONF_TO_S3.get(name, name))
-    return excluded, conf_sha
+    return excluded
+
+
+def hub_schedules(conf_text):
+    """{S3 hub name: (status, [months])} from <hub>.schedule.status and
+    <hub>.schedule.months. A hub with only one of them gets None or []
+    for the other."""
+    found = {}
+    for line in conf_text.splitlines():
+        m = re.match(r'^([\w-]+)\.schedule\.(status|months)\s*=\s*(.*)$', line.strip())
+        if not m:
+            continue
+        name = m.group(1).lower()
+        name = CONF_TO_S3.get(name, name)
+        value = m.group(3).split("#", 1)[0].strip()
+        status, months = found.get(name, (None, []))
+        if m.group(2) == "status":
+            status = value.strip('"\'').strip().lower()
+        else:
+            months = [int(n) for n in re.findall(r"\d+", value)]
+        found[name] = (status, months)
+    return found
+
+
+def get_excluded_hubs_from_conf():
+    """(S3 names of hubs with included_in_index = false, conf SHA), from
+    i3.conf on origin/master."""
+    conf_text, conf_sha = conf_from_origin()
+    return excluded_hubs(conf_text), conf_sha
 
 
 def build_providers_arg(extra_exclude=None):

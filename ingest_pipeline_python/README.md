@@ -244,7 +244,7 @@ python3 4_launch_indexer.py
 
 Runs pre-flight checks (no existing cluster, snapshot ages, JAR freshness, then batch output path), launches the sparkindexer EMR cluster, monitors it with an hourly Slack heartbeat, then walks you through the Elasticsearch alias swap. Cluster takes **6–9 hours**.
 
-- **Snapshot ages:** lists every indexed hub (not excluded in `i3.conf`) whose newest JSONL snapshot is over 45 days old, has none, or can't be listed, and asks before going on.
+- **Snapshot ages:** checks each indexed hub (not excluded in `i3.conf`) against its `schedule.months` in `i3.conf` on origin/master. It lists active hubs with no JSONL snapshot since their most recent scheduled month before this one (this month's ingest may still be running), plus any with no snapshot at all or whose `jsonl/` can't be listed, and asks before going on. Hubs with `schedule.status = "on-hold"` aren't checked. Hubs with no scheduled months, or not in `i3.conf`, are only checked for having a snapshot.
 - **JAR rebuild:** builds the box's sparkindexer checkout after resetting it to `origin/main`.
 - **Batch output:** deleting this month's `all.parquet` comes last, so aborting an earlier check never leaves it deleted.
 - **Alias swap:** checks the new index exists and isn't already live, and shows both doc counts. Non-interactive runs refuse to swap when the new index is empty or more than 5% smaller; check it, then run `--alias-swap-only`.

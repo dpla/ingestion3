@@ -215,28 +215,75 @@ class SnapshotAgeTest(unittest.TestCase):
                    f"{PRE}20261101_000000-bpl-MAP3_1.IndexRecord.jsonl/\n")
         self.assertEqual(idx.newest_snapshot_date(listing), "20261101")
 
-    def test_old_snapshot_is_flagged(self):
-        listings = {"nypl": f"{PRE}20260501_184045-nypl-MAP3_1.IndexRecord.jsonl/\n",
-                    "bpl": f"{PRE}20261125_000000-bpl-MAP3_1.IndexRecord.jsonl/\n"}
-        problems = dict(idx.stale_snapshots(listings, self.NOW))
+    CONF = """
+nypl.schedule.months = [2, 5, 8, 11]
+nypl.schedule.status = "active"
+bhl.schedule.months = [3, 6, 9, 12]
+bhl.schedule.status = "active"
+ct.schedule.months = [3, 9]
+ct.schedule.status = "on-hold" # waiting on the hub
+tn.schedule.months = [6, 12]
+tn.schedule.status = "active"
+lc.schedule.months = []
+lc.schedule.status = "active"
+gone.included_in_index = false
+"""
+
+    def snap(self, date):
+        return f"{PRE}{date}_000000-x-MAP3_1.IndexRecord.jsonl/\n"
+
+    def test_schedules_parsed_with_s3_names_and_comments(self):
+        sched = idx.hub_schedules(self.CONF)
+        self.assertEqual(sched["nypl"], ("active", [2, 5, 8, 11]))
+        self.assertEqual(sched["ct"], ("on-hold", [3, 9]))
+        self.assertEqual(sched["tennessee"], ("active", [6, 12]))
+        self.assertNotIn("tn", sched)
+        self.assertEqual(idx.excluded_hubs(self.CONF), {"gone"})
+
+    def test_last_due_month_skips_this_month_and_wraps_the_year(self):
+        self.assertEqual(idx.last_due_month([2, 5, 8, 11], self.NOW), datetime(2026, 11, 1, tzinfo=timezone.utc))
+        self.assertEqual(idx.last_due_month([3, 6, 9, 12], self.NOW), datetime(2026, 9, 1, tzinfo=timezone.utc))
+        jan = datetime(2027, 1, 10, tzinfo=timezone.utc)
+        self.assertEqual(idx.last_due_month([6, 12], jan), datetime(2026, 12, 1, tzinfo=timezone.utc))
+        self.assertIsNone(idx.last_due_month([], self.NOW))
+
+    def test_hub_that_missed_its_scheduled_month_is_flagged(self):
+        sched = idx.hub_schedules(self.CONF)
+        listings = {"nypl": self.snap("20260825"), "bhl": self.snap("20260923")}
+        problems, _ = idx.stale_snapshots(listings, self.NOW, sched)
+        problems = dict(problems)
         self.assertIn("nypl", problems)
-        self.assertIn("2026-05-01", problems["nypl"])
-        self.assertNotIn("bpl", problems)
+        self.assertIn("2026-08-25", problems["nypl"])
+        self.assertIn("November 2026", problems["nypl"])
+        self.assertNotIn("bhl", problems)  # September run done; December's may still be going
 
-    def test_missing_and_unlistable_are_flagged(self):
-        problems = dict(idx.stale_snapshots({"a": "", "b": None}, self.NOW))
-        self.assertEqual(problems["a"], "no JSONL snapshot")
-        self.assertIn("couldn't list", problems["b"])
+    def test_on_hold_hubs_are_not_checked(self):
+        sched = idx.hub_schedules(self.CONF)
+        problems, skipped = idx.stale_snapshots({"ct": None}, self.NOW, sched)
+        self.assertEqual(problems, [])
+        self.assertEqual(skipped, {"on hold": ["ct"]})
 
-    def test_check_skips_excluded_hubs(self):
-        with mock.patch.object(idx, "get_excluded_hubs_from_conf", return_value=({"nypl"}, "sha")), \
-                mock.patch.object(idx, "get_all_hubs", return_value=["nypl", "bpl"]), \
+    def test_unscheduled_hubs_only_need_a_snapshot(self):
+        sched = idx.hub_schedules(self.CONF)
+        listings = {"lc": self.snap("20220809"), "esdn": self.snap("20200219"), "new": ""}
+        problems, skipped = idx.stale_snapshots(listings, self.NOW, sched)
+        self.assertEqual(problems, [("new", "no JSONL snapshot")])
+        self.assertEqual(skipped, {"no scheduled months": ["lc"], "not in i3.conf": ["esdn"]})
+
+    def test_unlistable_active_hub_is_flagged(self):
+        sched = idx.hub_schedules(self.CONF)
+        problems, _ = idx.stale_snapshots({"nypl": None}, self.NOW, sched)
+        self.assertIn("couldn't list", dict(problems)["nypl"])
+
+    def test_check_skips_excluded_and_on_hold_hubs(self):
+        with mock.patch.object(idx, "conf_from_origin", return_value=(self.CONF, "sha")), \
+                mock.patch.object(idx, "get_all_hubs", return_value=["gone", "ct", "bhl"]), \
                 mock.patch.object(idx.subprocess, "run",
-                                  return_value=completed(out=f"{PRE}20261125_000000-bpl-x.jsonl/\n")) as run, \
+                                  return_value=completed(out=self.snap("20260923"))) as run, \
                 quiet():
             idx.check_hub_snapshot_ages(non_interactive=True)
         listed = [c.args[0][-3] for c in run.call_args_list]
-        self.assertEqual(listed, ["s3://dpla-master-dataset/bpl/jsonl/"])
+        self.assertEqual(listed, ["s3://dpla-master-dataset/bhl/jsonl/"])
 
 
 class AliasSwapTest(unittest.TestCase):
