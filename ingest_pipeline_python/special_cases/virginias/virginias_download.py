@@ -6,8 +6,9 @@ GitHub provides archive zips at:
   https://github.com/dplava/{repo}/archive/refs/heads/{branch}.zip
 
 After downloading, updates i3.conf locally so the endpoint points at the
-EC2 local path. You still need to git commit + push i3.conf and git pull
-on EC2 before running the ingest.
+EC2 local path. You still need to git commit + push i3.conf and update the
+box's conf before running the ingest: 2_preflight.py --hub virginias does it
+(git fetch + reset --hard; never git pull on the box).
 
 Usage:
     python3 special_cases/virginias/virginias_download.py

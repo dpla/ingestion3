@@ -10,14 +10,17 @@ Usage:
 
 Pre-flight checks:
   1. No existing sparkindexer EMR cluster running
-  2. Hub snapshot ages (warns on any >45 days old)
-  3. Batch output path doesn't already exist (deletes if confirmed)
-  4. sparkindexer JAR freshness
+  2. Hub snapshot ages (warns on any active indexed hub with no JSONL snapshot
+     since its last scheduled month in i3.conf; on-hold hubs aren't checked)
+  3. sparkindexer JAR freshness
+  4. Batch output path doesn't already exist (deletes if confirmed; last, so
+     aborting an earlier check never leaves it deleted)
 
 After cluster finishes:
+  - Checks the new index exists and compares its doc count with the live one
   - Pauses for your confirmation before swapping the ES alias live
   - Verifies API count after swap
-  - Reminds you to clean up old indices
+  - Deletes dpla-all-* indices other than the new and the previous live one
 
 Prerequisites:
     - AWS CLI installed and authenticated (~/.aws/credentials or instance role)
@@ -79,7 +82,6 @@ S3_BATCH_BASE     = "dpla-provider-export"
 SPARKINDEXER_JAR  = "s3://dpla-sparkindexer/sparkindexer-assembly.jar"
 SPARKINDEXER_DIR  = "/home/ec2-user/sparkindexer"
 SPARKINDEXER_LOCAL_JAR = f"{SPARKINDEXER_DIR}/target/scala-2.12/sparkindexer-assembly.jar"
-STALE_DAYS        = 45
 POLL_SECONDS      = 300   # check cluster every 5 minutes
 
 
@@ -191,45 +193,115 @@ def check_no_running_cluster():
     ok("No active sparkindexer cluster.")
 
 
+# A JSONL snapshot folder in an `aws s3 ls .../jsonl/` listing:
+#   "                           PRE 20260501_184045-nypl-MAP3_1.IndexRecord.jsonl/"
+SNAPSHOT_DIR_RE = re.compile(r"\bPRE\s+(\d{8})_\d{6}-[^/\s]+/\s*$")
+
+
+def newest_snapshot_date(listing):
+    """YYYYMMDD of the newest JSONL snapshot in an `aws s3 ls <hub>/jsonl/`
+    listing, or None if it has none. Snapshots are folders, which the listing
+    shows with no date, so the date comes from the folder name. The newest by
+    name is the one sparkindexer indexes."""
+    dates = [m.group(1) for m in map(SNAPSHOT_DIR_RE.search, listing.splitlines()) if m]
+    return max(dates) if dates else None
+
+
+MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July",
+               "August", "September", "October", "November", "December"]
+
+
+def last_due_month(months, now):
+    """First day of the most recent scheduled month before now's month, or
+    None if the hub has no scheduled months. This month doesn't count: its
+    ingest may still be running."""
+    months = set(months)
+    for back in range(1, 13):
+        y, m = divmod(now.year * 12 + now.month - 1 - back, 12)
+        if m + 1 in months:
+            return datetime(y, m + 1, 1, tzinfo=timezone.utc)
+    return None
+
+
+def stale_snapshots(listings, now, schedules):
+    """Check each hub's newest snapshot against its i3.conf schedule.
+
+    listings:  {s3 hub name: `aws s3 ls <hub>/jsonl/` text, or None if it couldn't be listed}
+    schedules: {s3 hub name: (status, [months])}, from hub_schedules()
+
+    Returns (problems, skipped):
+      problems: [(hub, problem)] for active hubs with no snapshot since their
+                last scheduled month, with no snapshot at all, or that
+                couldn't be listed.
+      skipped:  {reason: [hubs]} for hubs that aren't checked: on hold, or no
+                scheduled months / not in i3.conf (those are still checked
+                for having a snapshot at all).
+    """
+    problems, skipped = [], {}
+    for hub in sorted(listings):
+        status, months = schedules.get(hub, (None, []))
+        if status == "on-hold":
+            skipped.setdefault("on hold", []).append(hub)
+            continue
+        listing = listings[hub]
+        if listing is None:
+            problems.append((hub, "couldn't list its jsonl/ folder"))
+            continue
+        date = newest_snapshot_date(listing)
+        if date is None:
+            problems.append((hub, "no JSONL snapshot"))
+            continue
+        due = last_due_month(months, now)
+        if due is None:
+            reason = "not in i3.conf" if hub not in schedules else "no scheduled months"
+            skipped.setdefault(reason, []).append(hub)
+            continue
+        if date < due.strftime("%Y%m%d"):
+            problems.append((hub, f"last snapshot {date[:4]}-{date[4:6]}-{date[6:]}, "
+                                  f"nothing since its {MONTH_NAMES[due.month - 1]} {due.year} run"))
+    return problems, skipped
+
+
 def check_hub_snapshot_ages(non_interactive=False):
-    step(2, "Check hub snapshot ages (warn if >45 days old)")
-    out = aws(["s3", "ls", f"s3://{S3_DATASET}/", "--region", REGION])
-    hubs = [line.strip().rstrip("/").split()[-1] for line in out.splitlines() if line.strip().endswith("/")]
+    step(2, "Check hub snapshot ages against their i3.conf schedules")
+    conf_text, _ = conf_from_origin()
+    excluded = excluded_hubs(conf_text)
+    schedules = hub_schedules(conf_text)
+    hubs = [h for h in get_all_hubs() if h.lower() not in excluded]
 
-    now = datetime.now(timezone.utc)
-    stale = []
-    for hub in sorted(hubs):
-        ls = aws(["s3", "ls", f"s3://{S3_DATASET}/{hub}/jsonl/", "--region", REGION], check=False)
-        if not ls.strip():
+    listings = {}
+    for hub in hubs:
+        if schedules.get(hub, (None,))[0] == "on-hold":
+            listings[hub] = ""  # not checked; no need to list it
             continue
-        lines = [l for l in ls.splitlines() if l.strip()]
-        if not lines:
-            continue
-        latest = sorted(lines)[-1]
-        # Date is first field: 2026-03-21
-        date_str = latest.strip().split()[0]
-        try:
-            snap_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-            age_days = (now - snap_date).days
-            if age_days > STALE_DAYS:
-                stale.append((hub, age_days, date_str))
-        except ValueError:
-            pass
+        r = subprocess.run(
+            ["aws"] + (["--profile", AWS_PROFILE] if AWS_PROFILE else [])
+            + ["s3", "ls", f"s3://{S3_DATASET}/{hub}/jsonl/", "--region", REGION],
+            capture_output=True, text=True,
+        )
+        # Exit 1 with no error text is an empty or missing folder, not a failure.
+        empty = r.returncode == 1 and not r.stderr.strip()
+        listings[hub] = r.stdout if r.returncode == 0 or empty else None
 
-    if stale:
-        warn(f"{len(stale)} hub(s) with snapshots older than {STALE_DAYS} days:")
-        for hub, age, date in stale:
-            info(f"    {hub:<25} {age} days old  (last: {date})")
+    problems, skipped = stale_snapshots(listings, datetime.now(timezone.utc), schedules)
+    for reason, names in sorted(skipped.items()):
+        info(f"Not checked against a schedule ({reason}): {', '.join(names)}")
+    if problems:
+        warn(f"{len(problems)} indexed hub(s) behind their i3.conf schedule, "
+             "or with no snapshot that could be checked:")
+        for hub, problem in problems:
+            info(f"    {hub:<25} {problem}")
+        info("The index rebuild uses each hub's newest snapshot as it is.")
         if non_interactive:
             warn("Non-interactive: proceeding despite stale snapshots.")
         else:
             confirm("Proceed anyway?", default_yes=False)
     else:
-        ok(f"All hub snapshots are within {STALE_DAYS} days.")
+        ok(f"All {len(hubs)} indexed hubs are up to date with their schedules.")
 
 
 def check_batch_output(non_interactive=False):
-    step(3, "Check for existing batch output")
+    step(4, "Check for existing batch output")
     now = datetime.now()
     batch_path = f"s3://{S3_BATCH_BASE}/{now.year}/{now.month:02d}/all.parquet/"
     info(f"Checking: {batch_path}")
@@ -252,13 +324,16 @@ def rebuild_jar(non_interactive=False):
     info(f"Starting JAR rebuild on {INGEST_INSTANCE_ID} — this takes ~5-10 minutes...")
     slack_notify(":hammer: *sparkindexer JAR rebuild started* — running `sbt assembly` on ingest EC2 (~5–10 min).")
 
-    # Step 1: sbt assembly — long timeout, poll every 15 s
+    # Step 1: build from origin/main, not whatever the box's checkout is on
+    # (fetch and reset, never git pull), then sbt assembly — long timeout, poll every 15 s.
     # Must run as ec2-user login shell so sbt is on PATH (SSM runs non-login by default)
-    info("Running: cd sparkindexer && sbt assembly ...")
+    info("Running: cd sparkindexer && git fetch && git reset --hard origin/main && sbt assembly ...")
     try:
         out = ssm_run(
             INGEST_INSTANCE_ID,
-            f"sudo -u ec2-user bash -l -c 'cd {SPARKINDEXER_DIR} && sbt assembly'",
+            f"sudo -u ec2-user bash -l -c 'cd {SPARKINDEXER_DIR} && git fetch origin && "
+            f"git checkout -f main && git reset --hard origin/main && "
+            f"git log --oneline -1 && sbt assembly'",
             timeout_seconds=900,
             poll_seconds=15,
         )
@@ -312,7 +387,7 @@ def rebuild_jar(non_interactive=False):
 
 
 def check_jar_freshness(non_interactive=False):
-    step(4, "Check sparkindexer JAR freshness")
+    step(3, "Check sparkindexer JAR freshness")
     out = aws(["s3", "ls", SPARKINDEXER_JAR, "--region", REGION], check=False)
     if not out.strip():
         bad(f"JAR not found at {SPARKINDEXER_JAR}")
@@ -361,23 +436,22 @@ def get_all_hubs():
     return [line.strip().rstrip("/").split()[-1] for line in out.splitlines() if line.strip().endswith("/")]
 
 
-def get_excluded_hubs_from_conf():
-    """Fetch origin and read i3.conf from origin/master; return (excluded_set, conf_sha).
+# Some hubs have a different short name in i3.conf vs their S3 prefix.
+# Same map as resolve_s3_prefix in scripts/common.sh.
+CONF_TO_S3 = {
+    "hathi":      "hathitrust",
+    "tn":         "tennessee",
+}
+
+
+def conf_from_origin():
+    """Fetch origin and read i3.conf from origin/master; return (conf_text, conf_sha).
 
     Reads from `git show origin/master:i3.conf` — never from the working tree —
-    so the exclusion list always reflects the committed conf, not a possibly stale
+    so the result always reflects the committed conf, not a possibly stale
     local checkout. Aborts the script if the repo is missing, the fetch fails, or
     the conf cannot be read.
-
-    Some hubs have a different short name in i3.conf vs their S3 prefix
-    (e.g. hathi → hathitrust, tn → tennessee). CONF_TO_S3 maps conf names
-    to their actual S3 prefix so exclusions work correctly either way.
     """
-    CONF_TO_S3 = {
-        "hathi":      "hathitrust",
-        "tn":         "tennessee",
-    }
-
     if not os.path.isdir(CONF_REPO):
         sys.exit(f"[ABORT] ingestion3-conf repo not found at {CONF_REPO}. "
                  "Clone it or set INGESTION3_CONF_REPO in .env.")
@@ -417,13 +491,46 @@ def get_excluded_hubs_from_conf():
     if show.returncode != 0:
         sys.exit(f"[ABORT] Could not read origin/master:i3.conf from {CONF_REPO}:\n{show.stderr.strip()}")
 
+    return show.stdout, conf_sha
+
+
+def excluded_hubs(conf_text):
+    """S3 names of hubs with included_in_index = false."""
     excluded = set()
-    for line in show.stdout.splitlines():
+    for line in conf_text.splitlines():
         m = re.match(r'^([\w-]+)\.included_in_index\s*=\s*false', line.strip())
         if m:
             name = m.group(1).lower()
             excluded.add(CONF_TO_S3.get(name, name))
-    return excluded, conf_sha
+    return excluded
+
+
+def hub_schedules(conf_text):
+    """{S3 hub name: (status, [months])} from <hub>.schedule.status and
+    <hub>.schedule.months. A hub with only one of them gets None or []
+    for the other."""
+    found = {}
+    for line in conf_text.splitlines():
+        m = re.match(r'^([\w-]+)\.schedule\.(status|months)\s*=\s*(.*)$', line.strip())
+        if not m:
+            continue
+        name = m.group(1).lower()
+        name = CONF_TO_S3.get(name, name)
+        value = m.group(3).split("#", 1)[0].strip()
+        status, months = found.get(name, (None, []))
+        if m.group(2) == "status":
+            status = value.strip('"\'').strip().lower()
+        else:
+            months = [int(n) for n in re.findall(r"\d+", value)]
+        found[name] = (status, months)
+    return found
+
+
+def get_excluded_hubs_from_conf():
+    """(S3 names of hubs with included_in_index = false, conf SHA), from
+    i3.conf on origin/master."""
+    conf_text, conf_sha = conf_from_origin()
+    return excluded_hubs(conf_text), conf_sha
 
 
 def build_providers_arg(extra_exclude=None):
@@ -624,6 +731,48 @@ def monitor_cluster(cluster_id):
 
 # ---------- alias swap ----------
 
+# Refuse an automatic swap when the new index is this much smaller than the live one.
+MAX_SWAP_DROP = 0.05
+INDEX_NAME_RE = re.compile(r"^dpla-all-\d{8}-\d{6}$")
+
+
+def swap_target_problem(new_index, old_index, indices):
+    """Why new_index can't be swapped in ('' if it can). indices is the
+    dpla-all-* index list from Elasticsearch."""
+    if not INDEX_NAME_RE.match(new_index or ""):
+        return f"{new_index!r} isn't a dpla-all-YYYYMMDD-HHMMSS index name."
+    if new_index not in indices:
+        return f"{new_index} isn't in Elasticsearch (indices: {', '.join(indices) or 'none'})."
+    if new_index == old_index:
+        return f"{new_index} is already the live index."
+    return ""
+
+
+def count_drop(old_count, new_count):
+    """Fraction by which new_count is below old_count (negative if above), or
+    None when either count is unknown or the old one is 0."""
+    if not old_count or new_count is None:
+        return None
+    return (old_count - new_count) / old_count
+
+
+def indices_to_delete(all_indices, keep):
+    """Every dpla-all-* index except those in keep."""
+    return [i for i in all_indices if i.startswith("dpla-all-") and i not in keep]
+
+
+def index_count(index):
+    """Doc count of an index, or None if it can't be read."""
+    if not index:
+        return None
+    try:
+        out = ssm_run(ES_INSTANCE_ID, f"curl -s '{ES_HOST}/{index}/_count' 2>/dev/null",
+                      timeout_seconds=30)
+        return json.loads(out).get("count")
+    except Exception:
+        return None
+
+
 def do_alias_swap(non_interactive=False):
     step(7, "Elasticsearch alias swap")
 
@@ -631,10 +780,15 @@ def do_alias_swap(non_interactive=False):
     info("Fetching current dpla-all-* indices from search-prod1...")
     out = ssm_run(
         ES_INSTANCE_ID,
-        f"curl -s '{ES_HOST}/_cat/indices/dpla-all-*?s=creation.date:desc&v&h=index,docs.count,creation.date.string' 2>/dev/null | head -10",
+        f"curl -s '{ES_HOST}/_cat/indices/dpla-all-*?s=creation.date:desc&v&h=index,docs.count,creation.date.string' 2>/dev/null",
         timeout_seconds=60,
     )
-    print(f"\n{out.rstrip()}\n")
+    # Show the 10 newest (plus the header); validate against all of them.
+    shown = out.rstrip().splitlines()
+    print("\n" + "\n".join(shown[:11]))
+    if len(shown) > 11:
+        print(f"  ... and {len(shown) - 11} older")
+    print()
 
     # Find current alias target
     alias_out = ssm_run(
@@ -656,14 +810,14 @@ def do_alias_swap(non_interactive=False):
     else:
         warn("Could not determine current live index.")
 
+    # The cat output is sorted newest-first; skip the header line.
+    indices = [
+        line.split()[0] for line in out.splitlines()
+        if line.strip() and not line.strip().startswith("index")
+        and line.split()[0].startswith("dpla-all-")
+    ]
     if non_interactive:
         # Auto-detect: newest dpla-all-* index not currently aliased.
-        # The cat output is sorted newest-first; skip the header line.
-        indices = [
-            line.split()[0] for line in out.splitlines()
-            if line.strip() and not line.strip().startswith("index")
-            and line.split()[0].startswith("dpla-all-")
-        ]
         new_index = next((idx for idx in indices if idx != current_live), None)
         if not new_index:
             sys.exit("[CI] Could not auto-detect new index — no unaliased dpla-all-* index found.")
@@ -680,26 +834,38 @@ def do_alias_swap(non_interactive=False):
             sys.exit("No index name entered.")
         old_index = current_live or input("  Enter the OLD index name to remove alias from: ").strip()
 
-    # Fetch old index doc count from ES before swapping
-    old_count = None
-    try:
-        count_out = ssm_run(
-            ES_INSTANCE_ID,
-            f"curl -s '{ES_HOST}/{old_index}/_count' 2>/dev/null",
-            timeout_seconds=30,
-        )
-        old_count = json.loads(count_out).get("count")
-        if old_count is not None:
-            info(f"Old index doc count: {old_count:,}")
-    except Exception:
-        warn("Could not fetch old index doc count.")
+    problem = swap_target_problem(new_index, old_index, indices)
+    if problem:
+        sys.exit(f"[ABORT] {problem} Nothing was changed.")
 
-    print(f"\n  OLD index: {old_index}  ({f'{old_count:,} docs' if old_count else 'count unknown'})")
-    print(f"  NEW index: {new_index}")
+    old_count, new_count = index_count(old_index), index_count(new_index)
+    print(f"\n  OLD index: {old_index}  ({f'{old_count:,} docs' if old_count is not None else 'count unknown'})")
+    print(f"  NEW index: {new_index}  ({f'{new_count:,} docs' if new_count is not None else 'count unknown'})")
+    drop = count_drop(old_count, new_count)
+    if drop is not None:
+        info(f"Change: {new_count - old_count:+,} docs ({-drop:+.1%})")
     print(f"  This will swap dpla_alias from {old_index} → {new_index} and make it LIVE on dp.la.")
     if non_interactive:
+        if new_count is None or new_count == 0:
+            sys.exit(f"[CI] Couldn't confirm {new_index} has documents — not swapping. "
+                     "Check it, then run --alias-swap-only.")
+        if old_count is None:
+            sys.exit(f"[CI] Couldn't read the doc count of {old_index}, so the "
+                     f"{MAX_SWAP_DROP:.0%} drop limit can't be checked — not swapping. "
+                     "Check it, then run --alias-swap-only.")
+        # old_count == 0 (an empty live index) leaves no drop to check.
+        if drop is not None and drop > MAX_SWAP_DROP:
+            sys.exit(f"[CI] {new_index} has {drop:.1%} fewer docs than {old_index} "
+                     f"(limit {MAX_SWAP_DROP:.0%}) — not swapping automatically. "
+                     "Check it, then run --alias-swap-only.")
         info("Non-interactive: proceeding with alias swap automatically.")
     else:
+        if old_count is None or new_count is None:
+            warn("Couldn't read both doc counts, so the size change can't be checked.")
+        if new_count == 0:
+            warn(f"{new_index} has no documents.")
+        elif drop is not None and drop > MAX_SWAP_DROP:
+            warn(f"{new_index} has {drop:.1%} fewer docs than the live index.")
         confirm("Confirm alias swap?", default_yes=False)
 
     actions = []
@@ -724,9 +890,14 @@ def do_alias_swap(non_interactive=False):
         slack_notify(f":warning: *ES alias swap may have failed* — check search-prod1\nAttempted: `{old_index}` → `{new_index}`")
         return old_index, new_index, old_count
 
-    # Auto-cleanup: delete all dpla-all-* indices except the two most recent
-    # (current live + one prior for rollback). The alias swap must succeed first.
-    info("Cleaning up old ES indices (keeping current + 1 prior)...")
+    # Auto-cleanup: keep the new live index and the one it replaced (for
+    # rollback) by name, and delete every other dpla-all-* index. Keeping "the
+    # two newest" instead would keep a partial index left by an aborted run and
+    # delete the rollback.
+    if not old_index:
+        warn("No previous live index to keep for rollback — skipping index cleanup. Clean up manually.")
+        return old_index, new_index, old_count
+    info(f"Cleaning up old ES indices (keeping {new_index} and {old_index})...")
     try:
         cat_out = ssm_run(
             ES_INSTANCE_ID,
@@ -734,7 +905,7 @@ def do_alias_swap(non_interactive=False):
             timeout_seconds=60,
         )
         all_indices = [line.strip() for line in cat_out.splitlines() if line.strip().startswith("dpla-all-")]
-        to_delete = all_indices[2:]  # keep first two (newest), delete the rest
+        to_delete = indices_to_delete(all_indices, keep={new_index, old_index})
         if to_delete:
             delete_targets = ",".join(to_delete)
             del_result = ssm_run(
@@ -875,8 +1046,10 @@ def main():
         if not args.skip_preflight:
             check_no_running_cluster()
             check_hub_snapshot_ages(non_interactive=args.non_interactive)
-            check_batch_output(non_interactive=args.non_interactive)
             check_jar_freshness(non_interactive=args.non_interactive)
+            # Last: it deletes this month's batch output, so an abort in an
+            # earlier check must not leave that already gone.
+            check_batch_output(non_interactive=args.non_interactive)
         else:
             print("\n  Pre-flight checks skipped.")
 

@@ -28,12 +28,15 @@ Requirements:
 
 import argparse
 import base64
+import contextlib
+import io
 import json
 import os
 import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 
@@ -96,6 +99,32 @@ else:
 _conf_repo = _env.get("INGESTION3_CONF_REPO",
                        os.path.expanduser("~/Documents/Repos/ingestion3-conf"))
 CONF_PATH = os.environ.get("I3_CONF") or os.path.join(_conf_repo, "i3.conf")
+
+# Hubs whose folder in s3://dpla-master-dataset/ isn't their i3.conf name.
+# Same map as resolve_s3_prefix in scripts/common.sh.
+S3_PREFIX_ALIASES = {"hathi": "hathitrust", "tn": "tennessee"}
+
+
+def s3_prefix(hub):
+    """The hub's folder in s3://dpla-master-dataset/."""
+    return S3_PREFIX_ALIASES.get(hub, hub)
+
+
+# Shell command for the box: prints one line per pipeline process running
+# (a pipeline shell script, a monthly batch, or a Scala entry point), and
+# nothing when it's idle. pgrep exits 1 when nothing matches; any other
+# failure exits nonzero, so the SSM command fails and callers stop instead of
+# treating the box as idle. Commands are sent base64-encoded, so pgrep can't
+# match the SSM wrapper's own command line.
+PIPELINE_PROCS_CMD = (
+    "pgrep -u ec2-user -af '"
+    "^(/usr/bin/|/bin/)?bash [^ ]*scripts/(harvest/)?"
+    "(ingest|harvest|remap|mapping|enrich|jsonl|discover|batch-ingest|auto-ingest|s3-sync|prune-hub-data|"
+    "nara-ingest|community-webs-ingest|community-webs-export|fix-si|harvest-va)\\.sh( |$)"
+    "|^(/usr/bin/|/bin/)?bash [^ ]*monthly-batch-[A-Za-z0-9]+\\.sh"
+    "|java .*dpla\\.ingestion3\\.(entries|utils)\\.'; "
+    "rc=$?; [ $rc -le 1 ] || { echo \"pgrep failed (exit $rc)\" >&2; exit $rc; }"
+)
 
 # ---------- tiny output helpers ----------
 def header(title):
@@ -227,6 +256,24 @@ def check_instance_state(auto_start=True):
     bad(f"Instance in unexpected state '{state}'. Fix manually.")
     return False
 
+def running_pipeline():
+    """Pipeline processes running on the box, one per line ('' when idle)."""
+    return ssm_run(PIPELINE_PROCS_CMD, timeout_seconds=30).strip()
+
+
+def refuse_reset_if_busy(label):
+    """True (and explains why) if a reset must wait: resetting the checkout
+    under a running ingest changes the scripts and code it's running."""
+    busy = running_pipeline()
+    if not busy:
+        return False
+    bad(f"{label}: not resetting while the pipeline is running on the box:")
+    for line in busy.splitlines()[:5]:
+        info(f"  {line[:160]}")
+    info("Resetting now would change the code under that run. Wait for it to finish, then rerun preflight.")
+    return True
+
+
 def check_repo_sync(repo, header_num="2", auto_reset=False, interactive=True):
     """Check if a repo on the box is in sync with origin/<branch>.
 
@@ -263,6 +310,8 @@ def check_repo_sync(repo, header_num="2", auto_reset=False, interactive=True):
         bad(f"{repo['label']}: on branch '{current_branch}', expected '{repo['branch']}'.")
         if auto_reset:
             branch = repo["branch"]
+            if refuse_reset_if_busy(repo["label"]):
+                return False
             info(f"Auto-switching to {branch}…")
             switch_cmd = (
                 f"cd {repo['path']} && "
@@ -303,6 +352,8 @@ def check_repo_sync(repo, header_num="2", auto_reset=False, interactive=True):
                 do_pull = True  # stdin closed — default to pulling
 
         if do_pull:
+            if refuse_reset_if_busy(repo["label"]):
+                return False
             info(f"Pulling: git reset --hard origin/{branch} on the box...")
             reset_cmd = (
                 f"cd {repo['path']} && "
@@ -353,6 +404,14 @@ fi
         return True
 
     bad("JAR is stale or missing.")
+    busy = running_pipeline()
+    if busy:
+        bad("Not rebuilding while the pipeline is running on the box "
+            "(sbt clean removes the JAR the run uses):")
+        for line in busy.splitlines()[:5]:
+            info(f"  {line[:160]}")
+        info("Wait for it to finish, then rerun preflight.")
+        return False
     if not auto_rebuild:
         try:
             answer = input("  Rebuild fat JAR now? (sbt clean assembly — takes ~10 min) [y/N] ").strip().lower()
@@ -895,71 +954,84 @@ fi
     return False
 
 
-def _check_s3_endpoint(s3_path):
+def _resolver():
+    """helper_scripts/resolve_file_delivery.py, the harvest's own delivery picker."""
+    helpers = os.path.join(os.path.dirname(os.path.abspath(__file__)), "helper_scripts")
+    if helpers not in sys.path:
+        sys.path.insert(0, helpers)
+    import resolve_file_delivery
+    return resolve_file_delivery
+
+
+def _check_s3_endpoint(s3_path, hub):
     """For file-type harvests with an s3:// endpoint (e.g. dpla-hub-* buckets):
-    list the bucket, verify there's at least one object, AND flag if there's
-    no entry from the current YYYY-MM. The harvest reads the newest dated
-    delivery in the bucket (resolve_file_delivery in scripts/common.sh), so
-    only the endpoint's bucket matters; a dated path after it is ignored."""
-    s3_path = "s3://" + s3_path[len("s3://"):].split("/")[0] + "/"
-    info(f"Delivery bucket: {s3_path}")
-    info("Type:          file-based (S3) — checking for current-month delivery")
+    ask the harvest's own delivery picker (resolve_file_delivery.py) which
+    delivery it would read, and whether it would stop because that delivery is
+    already published. Only the endpoint's bucket matters; a dated path after
+    it is ignored, as in the harvest."""
+    bucket = s3_path[len("s3://"):].split("/")[0]
+    if not hub:
+        bad("Checking an S3 delivery bucket needs the hub (--hub).")
+        return False
+    info(f"Delivery bucket: s3://{bucket}/")
+    info("Type:          file-based (S3) — checking which delivery the harvest would read")
+
+    rfd = _resolver()
+    rfd.fd.AWS_PROFILE = AWS_PROFILE
+    # An empty AWS_PROFILE in the environment (the monthly batch exports one to
+    # use the instance role) breaks the aws CLI; leave it out for this check.
+    saved_profile = os.environ.pop("AWS_PROFILE", None) if not AWS_PROFILE else None
+    out, err = io.StringIO(), io.StringIO()
     try:
-        _profile_args = ["--profile", AWS_PROFILE] if AWS_PROFILE else []
-        _run_env = os.environ.copy()
-        if not AWS_PROFILE:
-            _run_env.pop("AWS_PROFILE", None)
-        result = subprocess.run(
-            ["aws", "s3", "ls", s3_path, *_profile_args],
-            capture_output=True, text=True, timeout=30, env=_run_env,
-        )
-    except subprocess.TimeoutExpired:
-        bad("aws s3 ls timed out after 30s.")
+        with tempfile.TemporaryDirectory() as d:
+            conf = os.path.join(d, "i3.conf")
+            with open(conf, "w") as f:
+                f.write(f'{hub}.harvest.endpoint = "s3://{bucket}/"\n')
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = rfd.main(["--hub", hub, "--conf", conf,
+                               "--out-conf", os.path.join(d, "out.conf"),
+                               "--master-prefix", s3_prefix(hub)])
+    except Exception as e:  # noqa: BLE001 — report any failure as a failed check
+        bad(f"Couldn't work out which delivery the harvest would read: {e}")
         return False
-    if result.returncode != 0:
-        bad(f"aws s3 ls failed: {result.stderr.strip() or 'exit ' + str(result.returncode)}")
-        info("Common causes: AWS_PROFILE wrong, no read access, bucket doesn't exist.")
-        return False
+    finally:
+        if saved_profile is not None:
+            os.environ["AWS_PROFILE"] = saved_profile
 
-    listing = [ln for ln in result.stdout.splitlines() if ln.strip()]
-    if not listing:
-        bad(f"S3 bucket is empty: {s3_path}")
-        info("There's nothing to harvest, so the ingest would fail. Ask the hub")
-        info("to upload an export, or check the bucket named in i3.conf.")
-        return False
+    for line in err.getvalue().splitlines():
+        info(line)
+    res = dict(line.split("=", 1) for line in out.getvalue().splitlines() if "=" in line)
+    result = res.get("RESULT")
 
-    info(f"Total entries: {len(listing)}")
-    info("Latest 5 entries (most recent at the bottom):")
-    for line in listing[-5:]:
-        info(f"  {line.rstrip()}")
-
-    # Look for current-month markers in three date formats:
-    #   YYYY-MM   e.g. 2026-09
-    #   YYYYMM    e.g. 202609
-    #   MMDDYYYY  e.g. 09212026 — MM and YYYY are not adjacent (DD sits between),
-    #             so match MM + any two digits + YYYY as a regex, not a substring.
-    now = datetime.now()
-    current_yyyy_mm = now.strftime("%Y-%m")
-    current_yyyymm  = now.strftime("%Y%m")
-    current_mm      = now.strftime("%m")
-    current_yyyy    = now.strftime("%Y")
-    pattern = re.compile(
-        rf"({re.escape(current_yyyy_mm)}|{re.escape(current_yyyymm)}|{re.escape(current_mm)}\d{{2}}{re.escape(current_yyyy)})"
-    )
-
-    matches = [ln for ln in listing if pattern.search(ln)]
-
-    if matches:
-        ok(f"Found {len(matches)} entries dated in the current month ({current_yyyy_mm}).")
+    if result == "ok":
+        delivery, date = res.get("DELIVERY", ""), res.get("DELIVERY_DATE", "")
+        ok(f"The harvest will read {delivery} ({date or 'date unknown'}).")
+        if res.get("CURRENT_MONTH") == "no":
+            warn("That delivery is from an earlier month and hasn't been published yet. "
+                 "It's harvested, with a Slack warning. Check with the hub if you expected a new one.")
         return True
-    warn(f"No entries from current month ({current_yyyy_mm}) — latest delivery may be stale.")
-    info("The harvest still takes the newest delivery if it hasn't been published yet,")
-    info("and fails if it has. If the partner has uploaded but you don't see it, check")
-    info("the bucket in i3.conf or your AWS profile.")
+    if result == "published":
+        bad(f"No new delivery: the newest, {res.get('DELIVERY')}, is already in the published "
+            f"snapshot {res.get('LAST_SNAPSHOT')}. The ingest would stop before harvesting.")
+        info("Ask the hub for a new export, or harvest a specific delivery with "
+             "3_launch_ingest.py --delivery.")
+        return False
+    if result == "none":
+        bad(f"Nothing to harvest: {res.get('REASON', 'no delivery found')}.")
+        return False
+    if "Can't check whether" in err.getvalue():
+        # The bucket listed fine; only the published-snapshot lookup failed (e.g.
+        # these credentials can't read s3://dpla-master-dataset/). The harvest
+        # makes the same check on the box and stops there if it fails.
+        warn("Couldn't check whether that delivery is already published (see above). "
+             "The harvest checks this itself on the box before harvesting.")
+        return True
+    bad(f"Couldn't check the delivery (exit {rc}). Common causes: AWS_PROFILE wrong, "
+        "no read access to the bucket.")
     return False
 
 
-def check_endpoint(endpoint, is_api=False, harvest_type=None):
+def check_endpoint(endpoint, is_api=False, harvest_type=None, hub=None):
     ht = (harvest_type or "").lower()
     section_title = "6. Delivery path check" if ht == "file" else "6. Endpoint reachability"
     header(section_title)
@@ -975,7 +1047,7 @@ def check_endpoint(endpoint, is_api=False, harvest_type=None):
     # OAI/API reachability.
     if ht in FILE_TYPES:
         if endpoint.startswith("s3://"):
-            return _check_s3_endpoint(endpoint)
+            return _check_s3_endpoint(endpoint, hub)
         return _check_local_path_endpoint_current_month(endpoint)
 
     # For anything that isn't OAI / localoai / API (e.g. nara.file.delta,
@@ -994,7 +1066,7 @@ def check_endpoint(endpoint, is_api=False, harvest_type=None):
     # (s3:// and non-HTTP local paths shouldn't normally appear for these
     # types, but handle them gracefully if they do.)
     if endpoint.startswith("s3://"):
-        return _check_s3_endpoint(endpoint)
+        return _check_s3_endpoint(endpoint, hub)
     if not re.match(r"^https?://", endpoint):
         return _check_local_path_endpoint(endpoint)
 
@@ -1031,9 +1103,6 @@ def check_endpoint(endpoint, is_api=False, harvest_type=None):
     if "CURL_FAILED" in body or not body.strip():
         bad(f"curl failed or timed out after {timeout}s — endpoint likely down or unreachable from EC2.")
         return False
-    if not body.strip():
-        warn("Empty response — endpoint reachable but returned nothing. Could be transient; try manually if unsure.")
-        return True  # non-blocking — empty body isn't proof the endpoint is down
 
     info("--- first 5 lines of response ---")
     for line in body.splitlines()[:5]:
@@ -1250,7 +1319,7 @@ def main():
             results.append(("ownership",            check_target_ownership()))
             results.append(("disk",                 check_disk_space()))
         if run_endpoint_check:
-            results.append(("endpoint", check_endpoint(endpoint, is_api=is_api, harvest_type=harvest_type)))
+            results.append(("endpoint", check_endpoint(endpoint, is_api=is_api, harvest_type=harvest_type, hub=hub)))
     except RuntimeError as e:
         print()
         bad(f"Check aborted: {e}")
