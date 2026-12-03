@@ -280,7 +280,8 @@ def check_hub_snapshot_ages(non_interactive=False):
             capture_output=True, text=True,
         )
         # Exit 1 with no error text is an empty or missing folder, not a failure.
-        listings[hub] = r.stdout if r.returncode == 0 or not r.stderr.strip() else None
+        empty = r.returncode == 1 and not r.stderr.strip()
+        listings[hub] = r.stdout if r.returncode == 0 or empty else None
 
     problems, skipped = stale_snapshots(listings, datetime.now(timezone.utc), schedules)
     for reason, names in sorted(skipped.items()):
@@ -779,10 +780,15 @@ def do_alias_swap(non_interactive=False):
     info("Fetching current dpla-all-* indices from search-prod1...")
     out = ssm_run(
         ES_INSTANCE_ID,
-        f"curl -s '{ES_HOST}/_cat/indices/dpla-all-*?s=creation.date:desc&v&h=index,docs.count,creation.date.string' 2>/dev/null | head -10",
+        f"curl -s '{ES_HOST}/_cat/indices/dpla-all-*?s=creation.date:desc&v&h=index,docs.count,creation.date.string' 2>/dev/null",
         timeout_seconds=60,
     )
-    print(f"\n{out.rstrip()}\n")
+    # Show the 10 newest (plus the header); validate against all of them.
+    shown = out.rstrip().splitlines()
+    print("\n" + "\n".join(shown[:11]))
+    if len(shown) > 11:
+        print(f"  ... and {len(shown) - 11} older")
+    print()
 
     # Find current alias target
     alias_out = ssm_run(
@@ -843,12 +849,19 @@ def do_alias_swap(non_interactive=False):
         if new_count is None or new_count == 0:
             sys.exit(f"[CI] Couldn't confirm {new_index} has documents — not swapping. "
                      "Check it, then run --alias-swap-only.")
+        if old_count is None:
+            sys.exit(f"[CI] Couldn't read the doc count of {old_index}, so the "
+                     f"{MAX_SWAP_DROP:.0%} drop limit can't be checked — not swapping. "
+                     "Check it, then run --alias-swap-only.")
+        # old_count == 0 (an empty live index) leaves no drop to check.
         if drop is not None and drop > MAX_SWAP_DROP:
             sys.exit(f"[CI] {new_index} has {drop:.1%} fewer docs than {old_index} "
                      f"(limit {MAX_SWAP_DROP:.0%}) — not swapping automatically. "
                      "Check it, then run --alias-swap-only.")
         info("Non-interactive: proceeding with alias swap automatically.")
     else:
+        if old_count is None or new_count is None:
+            warn("Couldn't read both doc counts, so the size change can't be checked.")
         if new_count == 0:
             warn(f"{new_index} has no documents.")
         elif drop is not None and drop > MAX_SWAP_DROP:

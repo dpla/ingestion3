@@ -10,6 +10,7 @@ Run: python3 scripts/tests/test-pipeline-preflights.py
 import contextlib
 import importlib.util
 import io
+import json
 import re
 import subprocess
 import sys
@@ -62,7 +63,7 @@ class S3PrefixTest(unittest.TestCase):
 
 
 class PipelineProcsPatternTest(unittest.TestCase):
-    PATTERN = re.search(r"-af '(.*)' \|\|", pf.PIPELINE_PROCS_CMD).group(1)
+    PATTERN = re.search(r"-af '(.*)';", pf.PIPELINE_PROCS_CMD).group(1)
 
     def matches(self, cmdline):
         return re.search(self.PATTERN, cmdline) is not None
@@ -78,6 +79,19 @@ class PipelineProcsPatternTest(unittest.TestCase):
             "java -cp a.jar dpla.ingestion3.utils.NaraMergeUtil a b c",
         ):
             self.assertTrue(self.matches(cmd), cmd)
+
+    def test_pgrep_errors_fail_instead_of_reading_as_idle(self):
+        script = pf.PIPELINE_PROCS_CMD.replace("pgrep -u ec2-user", "pgrep -u no_such_user_zz9")
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("pgrep failed", r.stderr)
+
+    def test_no_match_is_idle(self):
+        # The same exit handling after a pgrep that matches nothing.
+        tail = pf.PIPELINE_PROCS_CMD.split("'; ", 1)[1]
+        r = subprocess.run(["bash", "-c", f"pgrep -f 'no-such-process-zz9xq'; {tail}"],
+                           capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
 
     def test_other_processes_dont(self):
         for cmd in (
@@ -310,9 +324,10 @@ class AliasSwapTest(unittest.TestCase):
         self.assertEqual(idx.indices_to_delete(all_indices, keep),
                          ["dpla-all-20261202-191742", "dpla-all-20261105-142435"])
 
-    def run_swap(self, new_count, old_count=53_138_537):
+    def run_swap(self, new_count, old_count=53_138_537, older=0):
         cat = ("index docs.count creation.date.string\n"
-               "dpla-all-20261210-000000 0 x\ndpla-all-20261109-163841 0 x\n")
+               "dpla-all-20261210-000000 0 x\ndpla-all-20261109-163841 0 x\n"
+               + "".join(f"dpla-all-2025{i:04d}-000000 0 x\n" for i in range(older)))
         alias = '{"dpla-all-20261109-163841":{"aliases":{"dpla_alias":{}}}}'
         counts = {"dpla-all-20261109-163841": old_count, "dpla-all-20261210-000000": new_count}
 
@@ -321,20 +336,33 @@ class AliasSwapTest(unittest.TestCase):
                 return cat
             if "_alias/dpla_alias" in cmd:
                 return alias
+            if "_aliases" in cmd:
+                return '{"acknowledged": false}'  # stop before cleanup
             raise AssertionError(f"unexpected: {cmd}")
 
         with mock.patch.object(idx, "ssm_run", side_effect=fake_ssm), \
                 mock.patch.object(idx, "index_count", side_effect=lambda i: counts.get(i)), \
-                mock.patch.object(idx, "slack_notify"), quiet(), \
-                self.assertRaises(SystemExit) as cm:
-            idx.do_alias_swap(non_interactive=True)
-        return str(cm.exception.code)
+                mock.patch.object(idx, "slack_notify"), quiet():
+            try:
+                idx.do_alias_swap(non_interactive=True)
+            except SystemExit as e:
+                return str(e.code)
+        return "swapped"
 
     def test_ci_refuses_a_big_drop(self):
         self.assertIn("fewer docs", self.run_swap(new_count=2_474_837))
 
     def test_ci_refuses_an_empty_index(self):
         self.assertIn("has documents", self.run_swap(new_count=0))
+
+    def test_ci_refuses_when_the_live_count_is_unknown(self):
+        self.assertIn("drop limit can't be checked", self.run_swap(new_count=53_000_000, old_count=None))
+
+    def test_ci_swaps_over_an_empty_live_index(self):
+        self.assertEqual(self.run_swap(new_count=53_000_000, old_count=0), "swapped")
+
+    def test_ci_swaps_with_more_than_ten_indices(self):
+        self.assertEqual(self.run_swap(new_count=53_200_000, older=12), "swapped")
 
 
 # ---------- 5_post_indexer.py ----------
@@ -381,6 +409,32 @@ class MonthlyBatchTest(unittest.TestCase):
     def test_empty_folder_means_not_run(self):
         with mock.patch.object(batch.subprocess, "run", return_value=completed(rc=1)):
             self.assertFalse(batch.already_ran_this_month("tn", 12, 2026))
+
+    def test_killed_listing_raises(self):
+        with mock.patch.object(batch.subprocess, "run", return_value=completed(rc=-15)):
+            with self.assertRaises(RuntimeError):
+                batch.already_ran_this_month("bpl", 12, 2026)
+
+    def test_failed_busy_check_raises(self):
+        failed = completed(out=json.dumps({"Status": "Failed", "StandardOutputContent": "",
+                                           "StandardErrorContent": "pgrep failed (exit 2)"}))
+        with mock.patch.object(batch, "_ssm_send", return_value="cmd-1"), \
+                mock.patch.object(batch.subprocess, "run", return_value=failed), \
+                mock.patch.object(batch.time, "sleep"):
+            with self.assertRaises(RuntimeError) as cm:
+                batch.running_on_box()
+        self.assertIn("pgrep failed", str(cm.exception))
+
+    def test_failed_busy_check_blocks_launch(self):
+        with mock.patch.object(sys, "argv", ["run_monthly_batch.py", "--month", "12"]), \
+                mock.patch.object(batch, "INSTANCE_ID", "i-test"), \
+                mock.patch.object(batch, "get_monthly_hubs", return_value=(["bpl"], [])), \
+                mock.patch.object(batch, "running_on_box", side_effect=RuntimeError("Failed")), \
+                mock.patch.object(batch, "fire_batch") as fire, quiet(), \
+                self.assertRaises(SystemExit) as cm:
+            batch.main()
+        self.assertIn("Couldn't check", str(cm.exception.code))
+        fire.assert_not_called()
 
     def test_real_s3_error_raises(self):
         with mock.patch.object(batch.subprocess, "run",

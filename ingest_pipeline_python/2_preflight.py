@@ -112,7 +112,9 @@ def s3_prefix(hub):
 
 # Shell command for the box: prints one line per pipeline process running
 # (a pipeline shell script, a monthly batch, or a Scala entry point), and
-# nothing when it's idle. Commands are sent base64-encoded, so pgrep can't
+# nothing when it's idle. pgrep exits 1 when nothing matches; any other
+# failure exits nonzero, so the SSM command fails and callers stop instead of
+# treating the box as idle. Commands are sent base64-encoded, so pgrep can't
 # match the SSM wrapper's own command line.
 PIPELINE_PROCS_CMD = (
     "pgrep -u ec2-user -af '"
@@ -120,7 +122,8 @@ PIPELINE_PROCS_CMD = (
     "(ingest|harvest|remap|mapping|enrich|jsonl|discover|batch-ingest|auto-ingest|s3-sync|prune-hub-data|"
     "nara-ingest|community-webs-ingest|community-webs-export|fix-si|harvest-va)\\.sh( |$)"
     "|^(/usr/bin/|/bin/)?bash [^ ]*monthly-batch-[A-Za-z0-9]+\\.sh"
-    "|java .*dpla\\.ingestion3\\.(entries|utils)\\.' || true"
+    "|java .*dpla\\.ingestion3\\.(entries|utils)\\.'; "
+    "rc=$?; [ $rc -le 1 ] || { echo \"pgrep failed (exit $rc)\" >&2; exit $rc; }"
 )
 
 # ---------- tiny output helpers ----------

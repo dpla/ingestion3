@@ -108,8 +108,9 @@ def _ssm_send(shell_cmd, timeout_seconds=60):
     ).strip()
 
 
-def ssm_run(shell_cmd, timeout_seconds=60, poll_seconds=3):
-    """Run a shell command on the EC2 instance via SSM; return stdout."""
+def ssm_run(shell_cmd, timeout_seconds=60, poll_seconds=3, check=False):
+    """Run a shell command on the EC2 instance via SSM; return stdout.
+    With check=True, raise RuntimeError unless the command ended in Success."""
     cmd_id = _ssm_send(shell_cmd, timeout_seconds=timeout_seconds)
 
     deadline = time.time() + timeout_seconds
@@ -127,6 +128,9 @@ def ssm_run(shell_cmd, timeout_seconds=60, poll_seconds=3):
         data   = json.loads(r.stdout)
         status = data.get("Status", "")
         if status in ("Success", "Failed", "TimedOut", "Cancelled"):
+            if check and status != "Success":
+                raise RuntimeError(f"SSM command ended with status {status}: "
+                                   f"{data.get('StandardErrorContent', '').strip()}")
             return data.get("StandardOutputContent", "")
     raise RuntimeError(f"SSM command timed out after {timeout_seconds}s")
 
@@ -138,8 +142,9 @@ def already_ran_this_month(hub, month, year):
     Looks in the hub's own folder in dpla-master-dataset, which isn't always
     its i3.conf name (hathi -> hathitrust, tn -> tennessee). A folder with no
     snapshots yet (aws s3 ls exits 1 with no error text) means it hasn't run.
-    Raises RuntimeError on a real AWS error, so a credentials or bucket
-    problem stops hub selection instead of treating every hub as un-run.
+    Raises RuntimeError on any other failure (an error message, or another
+    exit code such as a killed process), so a credentials or bucket problem
+    stops hub selection instead of treating every hub as un-run.
     """
     prefix = f"{year}{month:02d}"
     path = f"s3://dpla-master-dataset/{s3_prefix(hub)}/jsonl/"
@@ -148,7 +153,7 @@ def already_ran_this_month(hub, month, year):
         capture_output=True, text=True,
     )
     if r.returncode != 0:
-        if not r.stderr.strip():
+        if r.returncode == 1 and not r.stderr.strip():
             return False
         raise RuntimeError(f"aws s3 ls {path} failed (exit {r.returncode}): {r.stderr.strip()}")
     # Snapshots are named YYYYMMDD_HHMMSS-hub-..., so this month's start with YYYYMM.
@@ -160,8 +165,9 @@ def already_ran_this_month(hub, month, year):
 
 
 def running_on_box():
-    """Pipeline processes running on the EC2, one per line ('' when idle)."""
-    return ssm_run(PIPELINE_PROCS_CMD, timeout_seconds=30).strip()
+    """Pipeline processes running on the EC2, one per line ('' when idle).
+    Raises RuntimeError if the check itself fails."""
+    return ssm_run(PIPELINE_PROCS_CMD, timeout_seconds=30, check=True).strip()
 
 
 def get_monthly_hubs(month, excluded=None):
@@ -414,7 +420,10 @@ def main():
     print(flush=True)
 
     # One hub at a time on the box: don't start a batch alongside another run.
-    busy = running_on_box()
+    try:
+        busy = running_on_box()
+    except RuntimeError as e:
+        sys.exit(f"[bad] Couldn't check whether the pipeline is running on EC2: {e}")
     if busy:
         warn("The pipeline is already running on EC2:")
         for line in busy.splitlines()[:5]:

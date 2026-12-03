@@ -153,8 +153,12 @@ python3 2_preflight.py --hub <hub>
 
 Checks the EC2 instance state, repo freshness on EC2 (`ingestion3` + `ingestion3-conf`), JAR freshness, disk space, and the hub's harvest endpoint. Starts the instance automatically if it's stopped. Without `--hub` it prompts for one. For special-case hubs it says which runbook to follow instead.
 
-- It won't reset a repo or rebuild the JAR on the box while the pipeline is running there (an ingest, harvest, remap, S3 sync, prune, NARA/Community Webs run or monthly batch). That would change the code under the run. It fails instead; rerun once the box is free.
-- For a file hub with an S3 bucket, it asks the harvest's own delivery picker (`resolve_file_delivery.py`) which delivery it would read. It fails only when the harvest would: nothing in the bucket, or the newest delivery is already published. A delivery from an earlier month that hasn't been published passes, with a warning.
+- It won't reset a repo or rebuild the JAR on the box while the pipeline is running there (an ingest, harvest, remap, S3 sync, prune, NARA/Community Webs run or monthly batch). That would change the code under the run. It fails instead; rerun once the box is free. If it can't tell whether anything is running, it stops too.
+- For a file hub with an S3 bucket, it asks the harvest's own delivery picker (`resolve_file_delivery.py`) which delivery it would read.
+  - **Delivery problems** fail it, as they would stop the harvest: nothing in the bucket, or the newest delivery is already published.
+  - **Check errors** fail it too: the bucket can't be listed, or the picker errors or gives no result. Fix the access or setup and rerun.
+  - The one exception: if only the lookup of published snapshots in `s3://dpla-master-dataset/` fails, it warns and passes, because the harvest repeats that check on the box.
+  - A delivery from an earlier month that hasn't been published passes, with a warning.
 
 Flag options:
 ```bash
@@ -247,8 +251,8 @@ Runs pre-flight checks (no existing cluster, snapshot ages, JAR freshness, then 
 - **Snapshot ages:** checks each indexed hub (not excluded in `i3.conf`) against its `schedule.months` in `i3.conf` on origin/master. It lists active hubs with no JSONL snapshot since their most recent scheduled month before this one (this month's ingest may still be running), plus any with no snapshot at all or whose `jsonl/` can't be listed, and asks before going on. Hubs with `schedule.status = "on-hold"` aren't checked. Hubs with no scheduled months, or not in `i3.conf`, are only checked for having a snapshot.
 - **JAR rebuild:** builds the box's sparkindexer checkout after resetting it to `origin/main`.
 - **Batch output:** deleting this month's `all.parquet` comes last, so aborting an earlier check never leaves it deleted.
-- **Alias swap:** checks the new index exists and isn't already live, and shows both doc counts. Non-interactive runs refuse to swap when the new index is empty or more than 5% smaller; check it, then run `--alias-swap-only`.
-- **Cleanup:** after the swap, deletes every `dpla-all-*` index except the new one and the one it replaced (the rollback). A partial index from an aborted run is deleted too.
+- **Alias swap:** checks the new index exists and isn't already live, and shows both doc counts. Non-interactive runs refuse to swap when the new index is empty, when the live index's count can't be read, or when the new one is more than 5% smaller; check it, then run `--alias-swap-only`.
+- **Cleanup:** after the swap, deletes every `dpla-all-*` index except the new one and the one it replaced (the rollback). A partial index from an aborted run is deleted too. If there was no previous live index, cleanup is skipped and any other `dpla-all-*` indices are left for you to delete by hand.
 
 ```bash
 python3 4_launch_indexer.py --cluster-id j-XXXXX   # resume monitoring an existing cluster
