@@ -824,7 +824,8 @@ def stale_export_dirs(rows, since):
 
 
 def verify_outputs(excluded: set | None = None, sitemap_problem=None, started=None):
-    """Check all outputs; post one Slack summary naming any problems. Returns them.
+    """Check all outputs and return the problems found. Problems are printed;
+    Slack gets the all-clear only when there are none.
 
     Outputs must be written on or after the day the run started (default:
     today), so a run that goes past midnight isn't reported stale, and the

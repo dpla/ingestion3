@@ -87,9 +87,10 @@ class PipelineProcsPatternTest(unittest.TestCase):
         self.assertIn("pgrep failed", r.stderr)
 
     def test_no_match_is_idle(self):
-        # The same exit handling after a pgrep that matches nothing.
+        # The same exit handling after a pgrep that matches nothing. "[z]" keeps
+        # the pattern from matching this bash -c's own command line on Linux.
         tail = pf.PIPELINE_PROCS_CMD.split("'; ", 1)[1]
-        r = subprocess.run(["bash", "-c", f"pgrep -f 'no-such-process-zz9xq'; {tail}"],
+        r = subprocess.run(["bash", "-c", f"pgrep -f 'no-such-process-[z]z9xq'; {tail}"],
                            capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
