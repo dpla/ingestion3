@@ -358,6 +358,19 @@ class PostIndexerDatesTest(unittest.TestCase):
 
 # ---------- helper_scripts/run_monthly_batch.py ----------
 
+class PostIndexerSummaryTest(unittest.TestCase):
+    def test_problems_are_listed_in_the_terminal(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            post.print_problems(["not updated since 2026-12-03: hub_stats.json"])
+        self.assertIn("finished with problems", out.getvalue())
+        self.assertIn("hub_stats.json", out.getvalue())
+
+    def test_problems_are_not_posted_to_slack(self):
+        src = (PKG / "5_post_indexer.py").read_text()
+        self.assertNotIn("post-indexer done, with problems", src)
+
+
 class MonthlyBatchTest(unittest.TestCase):
     def test_uses_the_hubs_s3_folder(self):
         with mock.patch.object(batch.subprocess, "run",

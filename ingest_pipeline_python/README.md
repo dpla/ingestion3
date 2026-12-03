@@ -267,10 +267,10 @@ Immediately after the alias swap completes:
 python3 5_post_indexer.py
 ```
 
-Checks/rebuilds the batch JAR, launches the monthlybatch EMR cluster, and runs four Spark steps in sequence: `ParquetDump` → `JsonlDump` → `MqReports` → `Sitemap`. On completion it runs hub stats and the aviation/bws sitemaps on EC2, then runs the dpla-frontend GitHub Actions workflow that builds the provider-based hub sitemaps and waits for its result. A final Slack summary names any failed or stale output. Cluster takes **1–2 hours**.
+Checks/rebuilds the batch JAR, launches the monthlybatch EMR cluster, and runs four Spark steps in sequence: `ParquetDump` → `JsonlDump` → `MqReports` → `Sitemap`. On completion it runs hub stats and the aviation/bws sitemaps on EC2, then runs the dpla-frontend GitHub Actions workflow that builds the provider-based hub sitemaps and waits for its result. It ends with a summary in the terminal that lists any failed or stale output; Slack gets the all-clear when everything checks out. Hub stats and sitemap logs are on the ingest EC2 (`/tmp/hub-stats.log`, `/tmp/sitemap-<hub>.log`), and the script prints those paths as it runs. Cluster takes **1–2 hours**.
 
 - **Batch JAR rebuild:** builds your local `batch-process-dpla-index` checkout only when it's on `main`, clean and at `origin/main` (after a fetch), since the JAR goes straight to production.
-- **Hub stats:** resets the box's ingestion3 to `origin/main` first, unless the pipeline is running there; then it runs hub stats on the code already on the box and says so in Slack.
+- **Hub stats:** resets the box's ingestion3 to `origin/main` first, unless the pipeline is running there; then it runs hub stats on the code already on the box and says so in the terminal.
 - **Final checks:** outputs must be from the day the run started or later (for `--cluster-id`, the day the cluster was created), so a run that goes past midnight isn't reported stale.
 
 ```bash

@@ -656,8 +656,6 @@ def run_hub_stats():
         for line in busy.splitlines()[:5]:
             info(f"  {line[:160]}")
         info("Running hub stats on the code already on the box.")
-        slack_notify(":warning: *post-indexer: skipped the git reset of ingestion3 on the ingest EC2* — "
-                     "an ingest is running there (or the check failed); hub stats ran on the code already there.")
     else:
         update_ingestion3_on_box()
 
@@ -675,9 +673,7 @@ def update_ingestion3_on_box():
         )
         ok("ingestion3 updated on EC2.")
     except RuntimeError as e:
-        warn(f"git fetch/reset failed (proceeding anyway):\n{e}")
-        slack_notify(":warning: *post-indexer: git reset of ingestion3 on the ingest EC2 failed* — "
-                     f"hub stats will run on old code.\n```{tail(e, 800)}```")
+        warn(f"git fetch/reset failed; hub stats will run on the code already on the box:\n{e}")
 
 
 def _run_hub_stats_script():
@@ -686,6 +682,7 @@ def _run_hub_stats_script():
     # log file on the EC2; only the tail is echoed because SSM keeps just
     # the first 24k chars of output, which would hide errors printed last.
     info("Running generate_hub_stats.py on ingest EC2 (up to 45 min)...")
+    info("Log on EC2:     /tmp/hub-stats.log")
     try:
         out = ssm_run(
             INGEST_INSTANCE_ID,
@@ -722,6 +719,7 @@ def run_tag_sitemaps():
         # SSM keeps 24k chars of output
         # Log to a file and echo the tail
         info(f"Running generate_tag_sitemap.py --hub {hub} on ingest EC2 (up to 30 min)...")
+        info(f"Log on EC2:     /tmp/sitemap-{hub}.log")
         try:
             out = ssm_run(
                 INGEST_INSTANCE_ID,
@@ -883,8 +881,6 @@ def verify_outputs(excluded: set | None = None, sitemap_problem=None, started=No
     if problems:
         for p in problems:
             bad(p)
-        slack_notify(f":warning: *post-indexer done, with problems* (run started {today}):\n"
-                     + "\n".join(f"• {p}" for p in problems))
     else:
         slack_notify(
             f":tada: *post-indexer complete* — all outputs verified since {today} :white_check_mark:\n"
@@ -896,6 +892,20 @@ def verify_outputs(excluded: set | None = None, sitemap_problem=None, started=No
 
 
 # ---------- main ----------
+
+def print_problems(problems):
+    """Closing summary: every problem found."""
+    print()
+    print("=" * 70)
+    if problems:
+        print("  Post-indexer finished with problems:")
+        for p in problems:
+            print(f"    - {p}")
+    else:
+        print("  Post-indexer complete!")
+    print("=" * 70)
+    print()
+
 
 def main():
     import argparse
@@ -923,7 +933,9 @@ def main():
             since = datetime.strptime(args.since, "%Y-%m-%d") if args.since else None
         except ValueError:
             sys.exit(f"--since must be YYYY-MM-DD, got {args.since!r}")
-        if verify_outputs(started=since) and args.non_interactive:
+        problems = verify_outputs(started=since)
+        print_problems(problems)
+        if problems and args.non_interactive:
             sys.exit("[CI] Some post-indexer outputs failed or are stale.")
         return
     if args.since:
@@ -952,11 +964,7 @@ def main():
     run_hub_stats()
     problems = verify_outputs(sitemap_problem=run_sitemaps(), started=started)
 
-    print()
-    print("=" * 70)
-    print("  Post-indexer complete!" if not problems else "  Post-indexer finished with problems (see above).")
-    print("=" * 70)
-    print()
+    print_problems(problems)
     if problems and args.non_interactive:
         sys.exit("[CI] Some post-indexer outputs failed or are stale.")
 
