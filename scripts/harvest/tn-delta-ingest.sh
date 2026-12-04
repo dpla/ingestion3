@@ -5,11 +5,11 @@
 # every other set over from the last harvest, then runs the rest of the
 # pipeline on the merged harvest (ingest.sh tn --skip-harvest).
 #
-# The sets to re-harvest come from tn.harvest.delta.setlist in i3.conf, so the
-# list is reviewed and kept in ingestion3-conf like the full setlist.
+# The sets to re-harvest are DELTA_SETS below: update them for each delta
+# ingest. TN_DELTA_SETS (comma-separated) overrides them for one run.
 #
-#   1. Check the sets: each must be in tn.harvest.setlist and listed by the
-#      endpoint's ListSets.
+#   1. Check the sets against the endpoint's ListSets. Warn about any not in
+#      tn.harvest.setlist (the next full harvest won't include them).
 #   2. Pick the base: the newest complete tn harvest on the box or in S3
 #      (downloaded if it is only in S3), or --base.
 #   3. Harvest just those sets into $DPLA_DATA/tn/delta/<run id>/.
@@ -26,13 +26,30 @@ set -eo pipefail
 
 HUB="tn"
 
+# Sets to re-harvest: changed and new sets, from Tennessee's request.
+# December 2026: DigitalLibraryofTennessee/DLTN_XSLT#332. The issue says
+# utc_p16877coll2; the endpoint only lists p16877coll2.
+DELTA_SETS="
+utc_p16877coll48
+p16877coll2
+utc_p16877coll12
+utc_p16877coll23
+utc_p16877coll37
+utc_p16877coll40
+utc_p16877coll52
+utc_p16877coll63
+utc_p16877coll64
+utc_p16877coll65
+utc_p16877coll67
+"
+
 usage() {
     cat <<'EOF'
 Usage: tn-delta-ingest.sh [options]
 
-Re-harvest only the Tennessee OAI sets in tn.harvest.delta.setlist (i3.conf),
+Re-harvest only the Tennessee OAI sets in DELTA_SETS (top of this script),
 merge them into the last harvest, and run the rest of the ingest on the result.
-Every set in it must also be in tn.harvest.setlist.
+TN_DELTA_SETS=<set,set,...> overrides DELTA_SETS for one run.
 
 Options:
   --base=<dir>            Harvest to merge into. Default: newest complete tn
@@ -48,7 +65,6 @@ Options:
   --help                  Show this help.
 
 Examples:
-  # i3.conf: tn.harvest.delta.setlist = "utc_p16877coll2,utc_p16877coll67"
   ./scripts/harvest/tn-delta-ingest.sh --dry-run
   ./scripts/harvest/tn-delta-ingest.sh
 EOF
@@ -86,7 +102,7 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../common.sh"
 
-# normalize_sets <comma list> — trimmed, blanks dropped, duplicates removed,
+# normalize_sets <list, comma- or newline-separated> — trimmed, blanks dropped, duplicates removed,
 # first-seen order kept; one per line.
 normalize_sets() {
     printf '%s\n' "$1" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' \
@@ -143,8 +159,8 @@ harvest_type=$(get_harvest_type "$HUB")
 ENDPOINT=$(conf_value "$HUB.harvest.endpoint")
 [[ -n "$ENDPOINT" ]] || die "No $HUB.harvest.endpoint in $I3_CONF"
 
-SETS=$(normalize_sets "$(conf_value "$HUB.harvest.delta.setlist")")
-[[ -n "$SETS" ]] || die "No sets to re-harvest: set $HUB.harvest.delta.setlist in $I3_CONF (comma-separated setSpecs)"
+SETS=$(normalize_sets "${TN_DELTA_SETS:-$DELTA_SETS}")
+[[ -n "$SETS" ]] || die "No sets to re-harvest: set DELTA_SETS in this script, or TN_DELTA_SETS"
 SETS_CSV=$(printf '%s\n' "$SETS" | paste -sd, -)
 SET_COUNT=$(printf '%s\n' "$SETS" | wc -l | tr -d ' ')
 
@@ -158,9 +174,9 @@ log_info "All $SET_COUNT set(s) are listed by the endpoint"
 
 CONF_SETLIST=$(conf_value "$HUB.harvest.setlist" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
 NOT_IN_CONF=$(printf '%s\n' "$SETS" | grep -vxF -f <(printf '%s\n' "$CONF_SETLIST") || true)
-# A set only in the delta list would be dropped again by the next full harvest.
-[[ -z "$NOT_IN_CONF" ]] \
-    || die "In $HUB.harvest.delta.setlist but not $HUB.harvest.setlist (add them there too): $(printf '%s\n' "$NOT_IN_CONF" | paste -sd, - | sed 's/,/, /g')"
+if [[ -n "$NOT_IN_CONF" ]]; then
+    log_warn "Not in $HUB.harvest.setlist, so the next full harvest will drop them unless they're added to i3.conf: $(printf '%s\n' "$NOT_IN_CONF" | paste -sd, - | sed 's/,/, /g')"
+fi
 
 # =============================================================================
 # 2. Base harvest
@@ -195,6 +211,8 @@ fi
 
 RUN_ID="${RUN_ID:-$(date +%Y%m%d_%H%M%S)}"
 DELTA_ROOT="$DPLA_DATA/$HUB/delta/$RUN_ID"
+# Before anything is downloaded, posted or written.
+[[ ! -e "$DELTA_ROOT" ]] || die "$DELTA_ROOT already exists; pass a new --run-id"
 
 if [[ "$DRY_RUN" = true ]]; then
     echo ""
@@ -246,7 +264,6 @@ fi
 check_disk_space 20
 write_hub_status "$HUB" harvesting
 print_step "Harvesting $SET_COUNT set(s) into $DELTA_ROOT"
-[[ ! -e "$DELTA_ROOT" ]] || die "$DELTA_ROOT already exists; pass a new --run-id"
 mkdir -p "$DELTA_ROOT"
 
 # The harvester reads the setlist from the conf: give it a copy whose setlist
@@ -298,7 +315,8 @@ if [[ "$SKIP_S3_SYNC" = false ]]; then
 fi
 
 if [[ "$SKIP_INGEST" = true ]]; then
-    write_hub_status "$HUB" complete || true
+    # Not complete: mapping, enrichment and JSON-L haven't run yet.
+    write_hub_status "$HUB" pending || true
     log_success "Stopped after the merge (--skip-ingest). To finish: ./scripts/ingest.sh $HUB --skip-harvest"
     exit 0
 fi

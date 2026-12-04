@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
 # test-tn-delta-ingest.sh - Checks scripts/harvest/tn-delta-ingest.sh up to
-# the point it would start harvesting (--dry-run): option handling, reading
-# tn.harvest.delta.setlist, the set check against tn.harvest.setlist and
-# ListSets (with a resumption token), and picking the base harvest from the
-# box or S3.
+# the point it would start harvesting (--dry-run): option handling, the set
+# list (DELTA_SETS in the script, TN_DELTA_SETS to override), the check
+# against ListSets (with a resumption token), the tn.harvest.setlist warning,
+# and picking the base harvest from the box or S3.
 #
 # Stubs curl (a fake OAI endpoint) and aws (S3 listing from a local dir), so
 # nothing goes over the network. I3_HOME points at an empty temp dir so the
@@ -61,8 +61,9 @@ FAKE
 chmod +x "$FAKE_BIN/curl" "$FAKE_BIN/aws"
 
 CONF="$TMP/i3home/i3.conf"
-# write_conf [harvest type] — tn.harvest.delta.setlist is $DELTA (omitted if unset).
-# utc_p16877coll67 is listed by the endpoint but not in the setlist.
+# write_conf [harvest type]. utc_p16877coll67 is listed by the endpoint but
+# not in the setlist. The sets to re-harvest are $DELTA, passed as
+# TN_DELTA_SETS (not passed when DELTA is unset, so the script's own list applies).
 write_conf() {
   cat > "$CONF" << CONF
 tn.provider = "Digital Library of Tennessee"
@@ -70,13 +71,15 @@ tn.harvest.type = "${1:-localoai}"
 tn.harvest.endpoint = "http://oai.example/OAIHandler"
 tn.harvest.setlist = "bcpl_p17194coll4,utc_p16877coll2,utc_p16877coll12,p16877coll2,nope"
 CONF
-  if [ -n "${DELTA+x}" ]; then echo "tn.harvest.delta.setlist = \"$DELTA\"" >> "$CONF"; fi
 }
-delta() { DELTA="$1"; write_conf; }
+delta() { DELTA="$1"; }
 
 run() {
+  local sets=()
+  if [ -n "${DELTA+x}" ]; then sets=(TN_DELTA_SETS="$DELTA"); fi
   env -i HOME="$HOME" PATH="$FAKE_BIN:$PATH" I3_HOME="$TMP/i3home" I3_CONF="$CONF" \
-    DPLA_DATA="$TMP/data" FAKE_S3="$TMP/s3" TMPDIR="$TMP" NO_COLOR=1 "$@" \
+    DPLA_DATA="$TMP/data" FAKE_S3="$TMP/s3" TMPDIR="$TMP" NO_COLOR=1 \
+    ${sets[@]+"${sets[@]}"} "$@" \
     bash "$SUT" "${ARGS[@]}" 2>&1
 }
 
@@ -105,10 +108,10 @@ reset
 ARGS=(--help); expect "--help exits 0" 0 "Usage: tn-delta-ingest.sh"
 ARGS=(--bogus); expect "unknown option is refused" nonzero "Unknown option: --bogus"
 ARGS=(--dry-run)
-unset DELTA; write_conf
-expect "no tn.harvest.delta.setlist is refused" nonzero "set tn.harvest.delta.setlist"
+unset DELTA; local_harvest "$OLD"
+expect "the script's own list is used by default" nonzero "utc_p16877coll48"
 delta " , ,"
-expect "an empty tn.harvest.delta.setlist is refused" nonzero "set tn.harvest.delta.setlist"
+expect "a TN_DELTA_SETS with no names is refused" nonzero "No sets to re-harvest"
 
 echo "--- set check"
 reset; local_harvest "$OLD"
@@ -123,7 +126,11 @@ expect "sets the endpoint doesn't list are refused, by name" nonzero "p16877coll
 delta "utc_p16877coll2"
 expect "a set name is matched whole, not as a substring" 0 "All 1 set(s)"
 delta "utc_p16877coll2,utc_p16877coll67"
-expect "a set missing from tn.harvest.setlist is refused, by name" nonzero "not tn.harvest.setlist (add them there too): utc_p16877coll67"
+expect "a set missing from tn.harvest.setlist is warned about, by name" 0 "will drop them unless they're added to i3.conf: utc_p16877coll67"
+delta "utc_p16877coll2"
+out=$(run) || true
+printf '%s' "$out" | grep -q "Not in tn.harvest.setlist" \
+  && fail "no setlist warning when every set is in the setlist" || pass "no setlist warning when every set is in the setlist"
 delta "utc_p16877coll2"
 expect "an OAI error from ListSets stops the run" nonzero "OAI error" FAKE_OAI_ERROR=1
 expect "an unreachable endpoint stops the run" nonzero "Couldn't list the sets" FAKE_CURL_FAIL=1
@@ -152,6 +159,13 @@ ARGS=(--dry-run --base="$TMP/elsewhere/x")
 expect "--base without _SUCCESS is refused" nonzero "--base has no _SUCCESS"
 touch "$TMP/elsewhere/x/_SUCCESS"
 expect "--base is used as given" 0 "merge into $TMP/elsewhere/x"
+
+echo "--- run id"
+reset; local_harvest "$OLD"; mkdir -p "$TMP/data/tn/delta/used"
+ARGS=(--dry-run --run-id=used)
+expect "a run id already used is refused before anything else happens" nonzero "already exists; pass a new --run-id"
+ARGS=(--dry-run --run-id=fresh)
+expect "a new run id is accepted" 0 "into $TMP/data/tn/delta/fresh"
 
 echo ""
 echo "tn-delta-ingest.sh: $PASS passed, $FAIL failed"
