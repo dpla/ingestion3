@@ -5,7 +5,11 @@
 # every other set over from the last harvest, then runs the rest of the
 # pipeline on the merged harvest (ingest.sh tn --skip-harvest).
 #
-#   1. Check the sets against the endpoint's ListSets.
+# The sets to re-harvest come from tn.harvest.delta.setlist in i3.conf, so the
+# list is reviewed and kept in ingestion3-conf like the full setlist.
+#
+#   1. Check the sets: each must be in tn.harvest.setlist and listed by the
+#      endpoint's ListSets.
 #   2. Pick the base: the newest complete tn harvest on the box or in S3
 #      (downloaded if it is only in S3), or --base.
 #   3. Harvest just those sets into $DPLA_DATA/tn/delta/<run id>/.
@@ -24,14 +28,13 @@ HUB="tn"
 
 usage() {
     cat <<'EOF'
-Usage: tn-delta-ingest.sh --sets=<set,set,...> [options]
+Usage: tn-delta-ingest.sh [options]
 
-Re-harvest only the given Tennessee OAI sets, merge them into the last
-harvest, and run the rest of the ingest on the result.
+Re-harvest only the Tennessee OAI sets in tn.harvest.delta.setlist (i3.conf),
+merge them into the last harvest, and run the rest of the ingest on the result.
+Every set in it must also be in tn.harvest.setlist.
 
 Options:
-  --sets=<list>           Comma-separated setSpecs to re-harvest (changed and new
-                          sets). Required.
   --base=<dir>            Harvest to merge into. Default: newest complete tn
                           harvest on the box or in S3.
   --run-id=<id>           Name of the delta work dir under $DPLA_DATA/tn/delta/
@@ -45,12 +48,12 @@ Options:
   --help                  Show this help.
 
 Examples:
-  ./scripts/harvest/tn-delta-ingest.sh --sets=utc_p16877coll2,utc_p16877coll67 --dry-run
-  ./scripts/harvest/tn-delta-ingest.sh --sets=utc_p16877coll2,utc_p16877coll67
+  # i3.conf: tn.harvest.delta.setlist = "utc_p16877coll2,utc_p16877coll67"
+  ./scripts/harvest/tn-delta-ingest.sh --dry-run
+  ./scripts/harvest/tn-delta-ingest.sh
 EOF
 }
 
-SETS_ARG=""
 BASE=""
 RUN_ID=""
 ALLOW_EMPTIED=false
@@ -61,7 +64,6 @@ DRY_RUN=false
 
 for arg in "$@"; do
     case "$arg" in
-        --sets=*) SETS_ARG="${arg#--sets=}" ;;
         --base=*) BASE="${arg#--base=}" ;;
         --run-id=*) RUN_ID="${arg#--run-id=}" ;;
         --allow-emptied-sets) ALLOW_EMPTIED=true ;;
@@ -73,8 +75,6 @@ for arg in "$@"; do
         *) echo "Unknown option: $arg" >&2; usage >&2; exit 1 ;;
     esac
 done
-
-[[ -n "$SETS_ARG" ]] || { echo "--sets is required" >&2; usage >&2; exit 1; }
 
 # A harvest can outlive SSM Run Command's process-group cleanup; run as a
 # session leader, as ingest.sh does. setsid isn't on macOS; skip it there.
@@ -143,8 +143,8 @@ harvest_type=$(get_harvest_type "$HUB")
 ENDPOINT=$(conf_value "$HUB.harvest.endpoint")
 [[ -n "$ENDPOINT" ]] || die "No $HUB.harvest.endpoint in $I3_CONF"
 
-SETS=$(normalize_sets "$SETS_ARG")
-[[ -n "$SETS" ]] || die "--sets has no set names"
+SETS=$(normalize_sets "$(conf_value "$HUB.harvest.delta.setlist")")
+[[ -n "$SETS" ]] || die "No sets to re-harvest: set $HUB.harvest.delta.setlist in $I3_CONF (comma-separated setSpecs)"
 SETS_CSV=$(printf '%s\n' "$SETS" | paste -sd, -)
 SET_COUNT=$(printf '%s\n' "$SETS" | wc -l | tr -d ' ')
 
@@ -158,9 +158,9 @@ log_info "All $SET_COUNT set(s) are listed by the endpoint"
 
 CONF_SETLIST=$(conf_value "$HUB.harvest.setlist" | tr ',' '\n' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
 NOT_IN_CONF=$(printf '%s\n' "$SETS" | grep -vxF -f <(printf '%s\n' "$CONF_SETLIST") || true)
-if [[ -n "$NOT_IN_CONF" ]]; then
-    log_warn "Not in $HUB.harvest.setlist, so the next full harvest will miss them unless they're added to i3.conf: $(printf '%s\n' "$NOT_IN_CONF" | paste -sd, - | sed 's/,/, /g')"
-fi
+# A set only in the delta list would be dropped again by the next full harvest.
+[[ -z "$NOT_IN_CONF" ]] \
+    || die "In $HUB.harvest.delta.setlist but not $HUB.harvest.setlist (add them there too): $(printf '%s\n' "$NOT_IN_CONF" | paste -sd, - | sed 's/,/, /g')"
 
 # =============================================================================
 # 2. Base harvest
@@ -228,7 +228,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 slack_notify ":arrows_counterclockwise: *$HUB delta ingest starting* — re-harvesting $SET_COUNT set(s): \`$SETS_CSV\`" || true
-[[ -n "$NOT_IN_CONF" ]] && slack_notify ":warning: *$HUB*: not in \`$HUB.harvest.setlist\` — add them to i3.conf or the next full harvest will miss them: \`$(printf '%s\n' "$NOT_IN_CONF" | paste -sd, -)\`" || true
 
 if [[ -n "$BASE_FROM_S3" ]]; then
     print_step "Downloading base $BASE_FROM_S3 from S3"

@@ -31,7 +31,7 @@ Scripts are grouped by purpose. Run from repo root (e.g. `./scripts/ingest.sh ma
 | `auto-ingest.sh` | Automated monthly ingestion | `./scripts/auto-ingest.sh [--hub=<hub>]` |
 | `batch-ingest.sh` | Run pipeline for multiple hubs | `./scripts/batch-ingest.sh <hub1> <hub2>...` |
 | `harvest/nara-ingest.sh` | NARA delta ingest pipeline | `./scripts/harvest/nara-ingest.sh <nara-export.zip>` |
-| `harvest/tn-delta-ingest.sh` | Tennessee delta ingest: re-harvest only the listed OAI sets, merge into the last harvest, run the rest of the pipeline | `./scripts/harvest/tn-delta-ingest.sh --sets=<set,set,...>` |
+| `harvest/tn-delta-ingest.sh` | Tennessee delta ingest: re-harvest only the listed OAI sets, merge into the last harvest, run the rest of the pipeline | `./scripts/harvest/tn-delta-ingest.sh` (sets from `tn.harvest.delta.setlist`) |
 | `harvest/community-webs-export.sh` | Export Community Webs SQLite DB to JSONL/ZIP | `./scripts/harvest/community-webs-export.sh [--db=PATH]` |
 | `harvest/community-webs-ingest.sh` | Community Webs ingest: export + harvest (+ optional full pipeline) | `./scripts/harvest/community-webs-ingest.sh [--full]` |
 | `communication/schedule.sh` | Query hub ingest schedules | `./scripts/communication/schedule.sh [month\|hub]` |
@@ -343,19 +343,28 @@ needed since each merged harvest is a complete snapshot of all NARA records.
 
 Tennessee sometimes asks for only some sets to be re-harvested: the ones they
 changed, plus any new ones. This harvests just those sets and keeps every other
-set as it was in the last harvest. Located in `scripts/harvest/`:
+set as it was in the last harvest. Located in `scripts/harvest/`.
+
+The sets come from i3.conf, so the list is kept and reviewed in ingestion3-conf:
+
+```hocon
+tn.harvest.delta.setlist = "utc_p16877coll2,utc_p16877coll67"
+```
+
+Every set in it must also be in `tn.harvest.setlist`; add new sets there too.
+Only this script reads `harvest.delta.setlist`; a full ingest ignores it.
 
 ```bash
-./scripts/harvest/tn-delta-ingest.sh --sets=utc_p16877coll2,utc_p16877coll67 --dry-run
-./scripts/harvest/tn-delta-ingest.sh --sets=utc_p16877coll2,utc_p16877coll67
-./scripts/harvest/tn-delta-ingest.sh --sets=... --skip-ingest   # stop after the merge
+./scripts/harvest/tn-delta-ingest.sh --dry-run
+./scripts/harvest/tn-delta-ingest.sh
+./scripts/harvest/tn-delta-ingest.sh --skip-ingest   # stop after the merge
 ```
 
 Steps:
 
-1. Checks every set against the endpoint's `ListSets` and stops on any it
-   doesn't list. Warns about sets missing from `tn.harvest.setlist`: the next
-   full harvest won't include them until they're added to i3.conf.
+1. Checks every set against the endpoint's `ListSets`, then against
+   `tn.harvest.setlist`, and stops on any that's missing from either. (A set
+   missing from the setlist would be dropped again by the next full harvest.)
 2. Picks the base: the newest tn harvest with `_SUCCESS`, on the box or in S3
    (`s3://dpla-master-dataset/tennessee/harvest/`), downloading it if it's only
    in S3. `--base=<dir>` overrides.

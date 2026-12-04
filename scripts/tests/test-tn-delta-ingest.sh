@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
 # test-tn-delta-ingest.sh - Checks scripts/harvest/tn-delta-ingest.sh up to
-# the point it would start harvesting (--dry-run): option handling, the set
-# check against ListSets (with a resumption token), the setlist warning, and
-# picking the base harvest from the box or S3.
+# the point it would start harvesting (--dry-run): option handling, reading
+# tn.harvest.delta.setlist, the set check against tn.harvest.setlist and
+# ListSets (with a resumption token), and picking the base harvest from the
+# box or S3.
 #
 # Stubs curl (a fake OAI endpoint) and aws (S3 listing from a local dir), so
 # nothing goes over the network. I3_HOME points at an empty temp dir so the
@@ -60,14 +61,18 @@ FAKE
 chmod +x "$FAKE_BIN/curl" "$FAKE_BIN/aws"
 
 CONF="$TMP/i3home/i3.conf"
+# write_conf [harvest type] — tn.harvest.delta.setlist is $DELTA (omitted if unset).
+# utc_p16877coll67 is listed by the endpoint but not in the setlist.
 write_conf() {
   cat > "$CONF" << CONF
 tn.provider = "Digital Library of Tennessee"
 tn.harvest.type = "${1:-localoai}"
 tn.harvest.endpoint = "http://oai.example/OAIHandler"
-tn.harvest.setlist = "bcpl_p17194coll4,utc_p16877coll2,utc_p16877coll12"
+tn.harvest.setlist = "bcpl_p17194coll4,utc_p16877coll2,utc_p16877coll12,p16877coll2,nope"
 CONF
+  if [ -n "${DELTA+x}" ]; then echo "tn.harvest.delta.setlist = \"$DELTA\"" >> "$CONF"; fi
 }
+delta() { DELTA="$1"; write_conf; }
 
 run() {
   env -i HOME="$HOME" PATH="$FAKE_BIN:$PATH" I3_HOME="$TMP/i3home" I3_CONF="$CONF" \
@@ -98,35 +103,36 @@ expect() {
 echo "--- options"
 reset
 ARGS=(--help); expect "--help exits 0" 0 "Usage: tn-delta-ingest.sh"
-ARGS=(--dry-run); expect "--sets is required" nonzero "--sets is required"
-ARGS=(--sets=a --bogus); expect "unknown option is refused" nonzero "Unknown option: --bogus"
-ARGS=(--sets=" , ," --dry-run); expect "a --sets with no names is refused" nonzero "no set names"
+ARGS=(--bogus); expect "unknown option is refused" nonzero "Unknown option: --bogus"
+ARGS=(--dry-run)
+unset DELTA; write_conf
+expect "no tn.harvest.delta.setlist is refused" nonzero "set tn.harvest.delta.setlist"
+delta " , ,"
+expect "an empty tn.harvest.delta.setlist is refused" nonzero "set tn.harvest.delta.setlist"
 
 echo "--- set check"
 reset; local_harvest "$OLD"
-ARGS=(--sets=utc_p16877coll2,utc_p16877coll67 --dry-run)
+delta "utc_p16877coll2,bcpl_p17194coll4"
 expect "sets on both ListSets pages are accepted" 0 "harvest 2 set(s)"
-ARGS=(--sets="utc_p16877coll2, utc_p16877coll2 ,bcpl_p17194coll4" --dry-run)
+delta "utc_p16877coll2, utc_p16877coll2 ,bcpl_p17194coll4"
 expect "duplicates and spaces are dropped" 0 "harvest 2 set(s) into $TMP/data/tn/delta/"
-ARGS=(--sets=bcpl_p17194coll4 --dry-run)
+delta "bcpl_p17194coll4"
 expect "whitespace around a listed setSpec is ignored" 0 "All 1 set(s) are listed"
-ARGS=(--sets=utc_p16877coll2,p16877coll2,nope --dry-run)
+delta "utc_p16877coll2,p16877coll2,nope"
 expect "sets the endpoint doesn't list are refused, by name" nonzero "p16877coll2, nope"
-ARGS=(--sets=utc_p16877coll2 --dry-run)
+delta "utc_p16877coll2"
 expect "a set name is matched whole, not as a substring" 0 "All 1 set(s)"
-ARGS=(--sets=utc_p16877coll67 --dry-run)
-expect "a set missing from tn.harvest.setlist is warned about" 0 "Not in tn.harvest.setlist"
-out=$(ARGS=(--sets=utc_p16877coll2 --dry-run); run) || true
-printf '%s' "$out" | grep -q "Not in tn.harvest.setlist" \
-  && fail "no setlist warning when every set is in the setlist" || pass "no setlist warning when every set is in the setlist"
-ARGS=(--sets=utc_p16877coll2 --dry-run)
+delta "utc_p16877coll2,utc_p16877coll67"
+expect "a set missing from tn.harvest.setlist is refused, by name" nonzero "not tn.harvest.setlist (add them there too): utc_p16877coll67"
+delta "utc_p16877coll2"
 expect "an OAI error from ListSets stops the run" nonzero "OAI error" FAKE_OAI_ERROR=1
 expect "an unreachable endpoint stops the run" nonzero "Couldn't list the sets" FAKE_CURL_FAIL=1
 write_conf oai
 expect "a hub that isn't localoai is refused" nonzero "only handles localoai"
 
 echo "--- base harvest"
-ARGS=(--sets=utc_p16877coll2 --dry-run)
+DELTA="utc_p16877coll2"
+ARGS=(--dry-run)
 reset; local_harvest "$OLD"; local_harvest "$NEW"
 expect "newest complete harvest on the box is the base" 0 "Base: $TMP/data/tn/harvest/$NEW"
 reset; local_harvest "$OLD"; local_harvest "$NEW" incomplete
@@ -142,7 +148,7 @@ expect "S3 that can't be listed falls back to the box" 0 "Base: $TMP/data/tn/har
 reset
 expect "no harvest anywhere stops the run" nonzero "No complete tn harvest"
 mkdir -p "$TMP/elsewhere/x"
-ARGS=(--sets=utc_p16877coll2 --dry-run --base="$TMP/elsewhere/x")
+ARGS=(--dry-run --base="$TMP/elsewhere/x")
 expect "--base without _SUCCESS is refused" nonzero "--base has no _SUCCESS"
 touch "$TMP/elsewhere/x/_SUCCESS"
 expect "--base is used as given" 0 "merge into $TMP/elsewhere/x"
