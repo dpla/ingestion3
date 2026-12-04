@@ -11,7 +11,7 @@ Scripts are grouped by purpose. Run from repo root (e.g. `./scripts/ingest.sh ma
 | **scripts/** (root) | Core pipeline, batch, S3, monitoring | `ingest.sh`, `harvest.sh`, `remap.sh`, `mapping.sh`, `enrich.sh`, `jsonl.sh`, `auto-ingest.sh`, `batch-ingest.sh`, `s3-sync.sh`, `common.sh`, `ingest-watchdog.sh`, `generate_hub_stats.py`, `export_item_attribution.py` |
 | **scripts/communication/** | Schedule, email, Slack | `schedule.sh`, `send-ingest-email.sh`, `notify-harvest-failure.sh`, `send-harvest-failure-email.py` |
 | **scripts/delete/** | Record removal | `delete-by-id.sh`, `delete-from-jsonl.sh`, `delete-from-jsonl.py` |
-| **scripts/harvest/** | Harvest helpers, NARA, Community Webs, SI, VA | `nara-ingest.sh`, `community-webs-export.sh`, `community-webs-ingest.sh`, `community-webs-validate-jsonl.py`, `fix-si.sh`, `harvest-va.sh` |
+| **scripts/harvest/** | Harvest helpers, NARA, Tennessee delta, Community Webs, SI, VA | `nara-ingest.sh`, `tn-delta-ingest.sh`, `community-webs-export.sh`, `community-webs-ingest.sh`, `community-webs-validate-jsonl.py`, `fix-si.sh`, `harvest-va.sh` |
 | **scripts/mississippi/** | One-off Mississippi Primo enumeration and verification, run by hand; not part of the pipeline | `msharvest.py`, `msrefresh.py` |
 | **scripts/status/** | Status and sync checks | `ingest-status.sh`, `check-jsonl-sync.sh`, `monitor-pipeline.sh`, `monitor-remap.sh`, `hub-info.sh`, `s3-latest.sh`, `staged-report.sh`, `oai-harvest-watch.sh`, `watch-oai-harvest.py`, `watch-oai-harvest-pages.py` |
 
@@ -31,6 +31,7 @@ Scripts are grouped by purpose. Run from repo root (e.g. `./scripts/ingest.sh ma
 | `auto-ingest.sh` | Automated monthly ingestion | `./scripts/auto-ingest.sh [--hub=<hub>]` |
 | `batch-ingest.sh` | Run pipeline for multiple hubs | `./scripts/batch-ingest.sh <hub1> <hub2>...` |
 | `harvest/nara-ingest.sh` | NARA delta ingest pipeline | `./scripts/harvest/nara-ingest.sh <nara-export.zip>` |
+| `harvest/tn-delta-ingest.sh` | Tennessee delta ingest: re-harvest only the listed OAI sets, merge into the last harvest, run the rest of the pipeline | `./scripts/harvest/tn-delta-ingest.sh` (sets in `DELTA_SETS` at the top of the script) |
 | `harvest/community-webs-export.sh` | Export Community Webs SQLite DB to JSONL/ZIP | `./scripts/harvest/community-webs-export.sh [--db=PATH]` |
 | `harvest/community-webs-ingest.sh` | Community Webs ingest: export + harvest (+ optional full pipeline) | `./scripts/harvest/community-webs-ingest.sh [--full]` |
 | `communication/schedule.sh` | Query hub ingest schedules | `./scripts/communication/schedule.sh [month\|hub]` |
@@ -337,6 +338,53 @@ Tests: `./scripts/tests/test-nara-gate.sh`.
 `--force-sync` downloads only the **single latest** merged base harvest from S3
 (~34 GB) rather than the full historical prefix. Only the most recent base is
 needed since each merged harvest is a complete snapshot of all NARA records.
+
+### tn-delta-ingest.sh - Tennessee Delta Ingest
+
+Tennessee sometimes asks for only some sets to be re-harvested: the ones they
+changed, plus any new ones. This harvests just those sets and keeps every other
+set as it was in the last harvest. Located in `scripts/harvest/`.
+
+The sets are `DELTA_SETS` at the top of the script; update it for each delta
+ingest. `TN_DELTA_SETS=<set,set,...>` overrides it for one run.
+
+```bash
+./scripts/harvest/tn-delta-ingest.sh --dry-run
+./scripts/harvest/tn-delta-ingest.sh
+./scripts/harvest/tn-delta-ingest.sh --skip-ingest   # stop after the merge
+```
+
+Steps:
+
+1. Checks every set against the endpoint's `ListSets` and stops on any it
+   doesn't list. Warns about sets missing from `tn.harvest.setlist`: the next
+   full harvest will drop them unless they're added to i3.conf.
+2. Picks the base: the newest tn harvest with `_SUCCESS`, on the box or in S3
+   (`s3://dpla-master-dataset/tennessee/harvest/`), downloading it if it's only
+   in S3. `--base=<dir>` overrides.
+3. Harvests just those sets (a temp copy of i3.conf with the setlist replaced)
+   into `$DPLA_DATA/tn/delta/<run id>/`.
+4. Merges with `dpla.ingestion3.utils.OaiSetDeltaMergeUtil` into a new
+   `$DPLA_DATA/tn/harvest/<timestamp>-tn-OriginalRecord.avro`:
+   - a base record is kept if it's in at least one set that wasn't re-harvested;
+     a record only in re-harvested sets is dropped (the delta has it if it's
+     still published)
+   - a base record with no set is kept
+   - when an id is in both, the delta copy wins
+   - a record's sets come from the `setSpec`s in its stored OAI header and the
+     set it was harvested from (`<about><request set=...>`)
+
+   The merge fails, writing nothing, if a set had records in the base but none
+   in the delta, since that would drop the whole set. If the set really is empty
+   now, rerun with `--allow-emptied-sets`. `_SUMMARY` in the output has the
+   counts, with base and delta records for each re-harvested set.
+5. Syncs the merged harvest to S3 (`ingest.sh --skip-harvest` doesn't).
+6. Runs `ingest.sh tn --skip-harvest`: mapping, enrichment, JSON-L, the >5%
+   safety check, S3 sync and the hub email. `--skip-email` and `--skip-s3-sync`
+   are passed on.
+
+Tests: `./scripts/tests/test-tn-delta-ingest.sh` (set check and base selection)
+and `sbt "testOnly dpla.ingestion3.utils.OaiSetDeltaMergeUtilTest"` (merge rules).
 
 ### schedule.sh - Query Schedules
 

@@ -178,6 +178,24 @@ Things to know:
   limits drift; it does not prevent it or guarantee completeness. Ex Libris has said
   the cap will not be lifted, so the only real fix is the hub providing a bulk feed.
 
+### Tennessee delta ingests
+When Tennessee lists only some sets to re-harvest (changed and new sets, usually
+in a GitHub issue on `DigitalLibraryofTennessee/DLTN_XSLT`), run a delta ingest
+instead of a full harvest. It harvests just those sets, keeps every other set
+from the last harvest, and runs the rest of the pipeline on the result.
+
+Put the sets in `DELTA_SETS` at the top of the script, then:
+
+```shell
+./scripts/harvest/tn-delta-ingest.sh --dry-run
+./scripts/harvest/tn-delta-ingest.sh
+```
+
+Use the setSpec names exactly as the endpoint lists them; the script stops on
+any it doesn't. It warns about new sets that aren't in `tn.harvest.setlist`:
+the next full harvest will drop them unless they're added to i3.conf. Details: [scripts/SCRIPTS.md](../../scripts/SCRIPTS.md)
+under "tn-delta-ingest.sh".
+
 ### NARA
 Please see the [NARA specific documentation](README_NARA.md)
 
