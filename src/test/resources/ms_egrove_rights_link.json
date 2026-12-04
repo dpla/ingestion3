@@ -1,0 +1,223 @@
+{
+ "context": "L",
+ "adaptor": "Local Search Engine",
+ "@id": "https://na04.alma.exlibrisgroup.com/primaws/rest/pub/pnxs/L/991014174574805566",
+ "pnx": {
+  "display": {
+   "source": [
+    "MDL-UoM"
+   ],
+   "type": [
+    "other"
+   ],
+   "title": [
+    "Dewey Balfa (1991 Hudson Clearwater Revival)"
+   ],
+   "identifier": [
+    "$$Cdcidentifier$$Vmum00486_balfa_dewey"
+   ],
+   "creator": [
+    "Tonelli, Renato",
+    "Balfa, Dewey"
+   ],
+   "description": [
+    "https://egrove.olemiss.edu/bluesphoto_ton/1004/thumbnail.jpg"
+   ],
+   "mms": [
+    "991014174574805566"
+   ],
+   "rights": [
+    "<a href=\"http://rightsstatements.org/vocab/InC/1.0/\" title=\"\">In copyright</a>. For permission to duplicate, repost, or otherwise re-use these images, please contact the Blues Archive."
+   ],
+   "version": [
+    "0"
+   ],
+   "lds02": [
+    "The University of Mississippi"
+   ],
+   "lds17": [
+    "<a href=\"http://rightsstatements.org/vocab/InC/1.0/\" title=\"\">In copyright</a>. For permission to duplicate, repost, or otherwise re-use these images, please contact the Blues Archive."
+   ],
+   "subject": [
+    "Fiddlers",
+    "Music"
+   ]
+  },
+  "control": {
+   "sourcerecordid": [
+    "991014174574805566"
+   ],
+   "recordid": [
+    "alma991014174574805566"
+   ],
+   "sourceid": "alma",
+   "originalsourceid": [
+    "oai:egrove.olemiss.edu:bluesphoto_ton-1004"
+   ],
+   "sourcesystem": [
+    "Other"
+   ],
+   "sourceformat": [
+    "DC"
+   ],
+   "score": [
+    "2.8741997E-6"
+   ],
+   "isDedup": false
+  },
+  "addata": {
+   "au": [
+    "Tonelli, Renato",
+    "Balfa, Dewey"
+   ],
+   "format": [
+    "book"
+   ],
+   "genre": [
+    "unknown"
+   ],
+   "ristype": [
+    "gen"
+   ],
+   "btitle": [
+    "Dewey Balfa (1991 Hudson Clearwater Revival)"
+   ]
+  },
+  "sort": {
+   "title": [
+    "Dewey Balfa (1991 Hudson Clearwater Revival)"
+   ],
+   "author": [
+    "Tonelli, Renato"
+   ]
+  },
+  "facets": {
+   "frbrtype": [
+    "6"
+   ]
+  }
+ },
+ "delivery": {
+  "bestlocation": null,
+  "holding": null,
+  "electronicServices": [
+   {
+    "adaptorid": "ALMA_01",
+    "ilsApiId": "oai:egrove.olemiss.edu:bluesphoto_ton-1004",
+    "serviceUrl": "https://egrove.olemiss.edu/bluesphoto_ton/5",
+    "licenceUrl": null,
+    "licenceExist": "false",
+    "packageName": "Display resource from University of Mississippi",
+    "availiability": null,
+    "authNote": null,
+    "publicNote": null,
+    "serviceNotAvailable": null,
+    "serviceNotAvailableReason": null,
+    "relatedTitle": null,
+    "filteredByAfGroups": null,
+    "hasAccess": false,
+    "serviceType": "ELECTRONIC",
+    "pdfFilesUrl": null,
+    "serviceDescription": null,
+    "researchFileList": null,
+    "researchLinksList": null,
+    "publicAccessModel": null,
+    "representationEntityType": null,
+    "representationVolume": null,
+    "representationDate": null,
+    "representationYear": null,
+    "registrationRequired": false,
+    "deniedNote": null,
+    "numberOfFiles": 0,
+    "fileType": null,
+    "firstFileSize": null,
+    "representationViewerServiceCode": null,
+    "cdlDeniedNote": null,
+    "cdlItemAvailable": false,
+    "cdl": false,
+    "ndeCdlMode": null,
+    "ndeCdlAvailableStatus": null,
+    "ndeCdlMessage": null,
+    "ndeCdlRemainingTime": null,
+    "ndeCdlSessionActive": false,
+    "waitingListPosition": null,
+    "contextServiceId": null,
+    "fromNetwork": false,
+    "displayInEmbedViewer": true,
+    "collapse": false,
+    "displayExternalViewer": false,
+    "@id": null
+   }
+  ],
+  "additionalElectronicServices": null,
+  "filteredByGroupServices": null,
+  "quickAccessService": null,
+  "deliveryCategory": [
+   "Remote Search Resource"
+  ],
+  "serviceMode": [
+   "Viewit"
+  ],
+  "availability": [
+   "ext_not_restricted"
+  ],
+  "availabilityLinks": [
+   "directlink"
+  ],
+  "availabilityLinksUrl": [
+   "https://egrove.olemiss.edu/bluesphoto_ton/5"
+  ],
+  "displayedAvailability": "Not available",
+  "displayLocation": null,
+  "additionalLocations": null,
+  "titleRequestableAtItemLevel": null,
+  "physicalItemTextCodes": null,
+  "feDisplayOtherLocations": null,
+  "almaInstitutionsList": null,
+  "recordInstitutionCode": null,
+  "recordOwner": "01USM_INST",
+  "hasFilteredServices": null,
+  "digitalAuxiliaryMode": false,
+  "digitalAuxiliaryThumbnail": false,
+  "hideResourceSharing": false,
+  "sharedDigitalCandidates": null,
+  "consolidatedCoverage": null,
+  "electronicContextObjectId": null,
+  "almaOpenurl": null,
+  "GetIt1": [
+   {
+    "category": "Remote Search Resource",
+    "links": [
+     {
+      "isLinktoOnline": true,
+      "getItTabText": "service_viewit",
+      "adaptorid": "ALMA_01",
+      "ilsApiId": "oai:egrove.olemiss.edu:bluesphoto_ton-1004",
+      "link": "https://egrove.olemiss.edu/bluesphoto_ton/5",
+      "inst4opac": "",
+      "displayText": null,
+      "@id": "_:0"
+     }
+    ]
+   }
+  ],
+  "physicalServiceId": null,
+  "link": [
+   {
+    "displayLabel": "Display resource from University of Mississippi",
+    "linkURL": "https://egrove.olemiss.edu/bluesphoto_ton/5",
+    "linkType": "addlink",
+    "publicNote": null,
+    "@id": "_:0"
+   }
+  ],
+  "hasD": null
+ },
+ "enrichment": {
+  "virtualBrowseObject": {
+   "isVirtualBrowseEnabled": false,
+   "callNumber": "",
+   "callNumberBrowseField": ""
+  }
+ }
+}

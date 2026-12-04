@@ -1,7 +1,7 @@
 package dpla.ingestion3.mappers
 
 import dpla.ingestion3.mappers.utils.{Document, Mapping, XmlMapping}
-import dpla.ingestion3.messages.{IngestMessage, IngestMessageTemplates, MessageCollector}
+import dpla.ingestion3.messages.{IngestLogLevel, IngestMessage, IngestMessageTemplates, MessageCollector}
 import dpla.ingestion3.model.{OreAggregation, _}
 import org.scalatest.BeforeAndAfter
 import org.scalatest.flatspec.AnyFlatSpec
@@ -123,6 +123,30 @@ class MapperTest extends AnyFlatSpec with BeforeAndAfter with IngestMessageTempl
     val validatedEdmRights = mapTest.normalizeEdmRights(rightsUris, id)
 
     assert(validatedEdmRights === normalizedRightsUri)
+  }
+
+  it should "count a rights URI given in two forms as one value" in {
+    msgCollector.deleteAll()
+    val rightsUris = Seq(
+      "https://rightsstatements.org/vocab/InC/1.0/",
+      "http://rightsstatements.org/vocab/InC/1.0/"
+    ).map(URI)
+    val expected = Seq(URI("http://rightsstatements.org/vocab/InC/1.0/"))
+
+    val normalized = mapTest.normalizeEdmRights(rightsUris, id)
+
+    assert(normalized === expected)
+    assert(mapTest.validateEdmRights(normalized, id, enforce = true) === expected.headOption)
+    assert(msgCollector.getAll.forall(_.level != IngestLogLevel.error))
+  }
+
+  it should "keep two different rights URIs as two values" in {
+    val rightsUris = Seq(
+      "http://rightsstatements.org/vocab/InC/1.0/",
+      "http://rightsstatements.org/vocab/NKC/1.0/"
+    ).map(URI)
+
+    assert(mapTest.normalizeEdmRights(rightsUris, id) === rightsUris)
   }
 
   it should "normalized a rights URI by removing /rdf from path" in {
