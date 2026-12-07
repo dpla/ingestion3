@@ -586,6 +586,12 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     assert(!PrimoIdDiscovery.RefusalStatuses(429) && !PrimoIdDiscovery.RefusalStatuses(500))
   }
 
+  "isRemote" should "know a URI from a directory on this machine" in {
+    assert(PrimoIdDiscovery.isRemote("s3a://bucket/data"))
+    assert(!PrimoIdDiscovery.isRemote("/home/ec2-user/data"))
+    assert(!PrimoIdDiscovery.isRemote("data"))
+  }
+
   "listingOf" should "count a record that is not merged as itself" in {
     assert(listingOf("alma5", Seq.empty) == "alma5")
   }
@@ -618,10 +624,11 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     PrimoQuota.record(url, Some("20010"), day)
     PrimoQuota.record(url, Some("19990"), day)
     PrimoQuota.record(url, Some("20005"), day) // sent earlier, answered later
-    assert(PrimoQuota.remainingFor("quota-order-key").contains(19990L))
-    // Midnight GMT: the allowance is new, and so is the figure.
+    assert(PrimoQuota.remainingFor("quota-order-key", day).contains(19990L))
+    // Midnight GMT: the allowance is new, and yesterday's figure says nothing.
+    assert(PrimoQuota.remainingFor("quota-order-key", day.plusDays(1)).isEmpty)
     PrimoQuota.record(url, Some("519998"), day.plusDays(1))
-    assert(PrimoQuota.remainingFor("quota-order-key").contains(519998L))
+    assert(PrimoQuota.remainingFor("quota-order-key", day.plusDays(1)).contains(519998L))
   }
 
   "searchUrl" should "carry a sort order only when one is asked for" in {

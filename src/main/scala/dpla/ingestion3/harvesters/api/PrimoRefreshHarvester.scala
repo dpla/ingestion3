@@ -217,6 +217,12 @@ class PrimoRefreshHarvester(
     }
     .orElse(previousHarvestIn(dataRoot))
 
+  /** The data root, when it is a directory on this machine. The bank of ids,
+    * the not-found list and discovery's files live under it, and none of them
+    * can be kept under a remote `--output`.
+    */
+  private lazy val localRoot: Option[String] = dataRoot.filterNot(PrimoIdDiscovery.isRemote)
+
   /** The hub's harvest activity directory under a data root. */
   private def harvestDirFor(root: String): String =
     if (root.endsWith("/")) s"$root$shortName/harvest" else s"$root/$shortName/harvest"
@@ -275,28 +281,26 @@ class PrimoRefreshHarvester(
     // What the hub's published total counts: a record that is merged with
     // others is listed once for all of them. Counting records against that
     // total would let a merged record nobody listed make up for a listed one
-    // that was missed.
-    val listed = ConcurrentHashMap.newKeySet[String]()
+    // that was missed. Kept for each record as it was last read, so a record
+    // read twice, naming different members, is not counted under both names.
+    val listings = new ConcurrentHashMap[String, String]()
+    def countListed(): Long = new java.util.HashSet[String](listings.values).size.toLong
     def keep(id: String, doc: JValue): Boolean = {
       val self = recordIdOf(doc).getOrElse(id)
       val named = dedupMembersOf(doc, self)
       named.foreach(members.add)
-      listed.add(listingOf(self, named))
+      listings.put(self, listingOf(self, named))
       val fresh = written.add(self)
       if (fresh) write(ApiRecord(id, compact(render(doc))))
       fresh
     }
 
-    // The bank of ids and the not-found list are kept beside discovery's
-    // files, on a local disk. A run whose --output is not one has neither.
-    val bank = dataRoot.filterNot(RemoteRoot.pattern.matcher(_).find()).map { root =>
-      Paths.get(root, shortName, PrimoIdDiscovery.DiscoveryDirName)
-    }
+    val bank = localRoot.map(Paths.get(_, shortName, PrimoIdDiscovery.DiscoveryDirName))
     if (bank.isEmpty)
       shout(
         logger,
-        s"$hub NO LOCAL DATA ROOT (--output ${dataRoot.getOrElse("not given")}): ids found by slicing are " +
-          s"not banked, and ids this harvest does not find are not kept to ask for again."
+        s"$hub NO LOCAL DATA ROOT (--output ${dataRoot.getOrElse("not given")}): discovery is not run, ids " +
+          s"found by slicing are not banked, and ids this harvest does not find are not kept to ask for again."
       )
     val seeded = seed.toSet
     // Ids that earlier harvests asked for and did not find. See NOT FOUND IS
@@ -341,9 +345,9 @@ class PrimoRefreshHarvester(
 
     // Said up front, and not acted on: the hub's total is read again at the
     // end, and it can fall while the lookups run. Only that reading decides.
-    // An id named as merged belongs to a group already counted in `listed`.
+    // An id named as merged belongs to a group that is already counted.
     val unlisted = queue.count(id => !members.contains(id))
-    tallyCheck(fetchPublishedTotal(), listed.size.toLong + unlisted, maxShortfall) match {
+    tallyCheck(fetchPublishedTotal(), countListed() + unlisted, maxShortfall) match {
       case TallyShort(message) =>
         logger.warn(
           s"Even if every id still held resolves, the harvest looks unable to reach the hub's " +
@@ -447,12 +451,13 @@ class PrimoRefreshHarvester(
     // what search lists, one for each group of merged records, so that is
     // what is counted here too: passing does not show the merged ones were
     // all found.
-    if (listed.size != written.size)
+    val listed = countListed()
+    if (listed != written.size)
       logger.info(
         s"${Utils.formatNumber(written.size.toLong)} record(s) written make up " +
-          s"${Utils.formatNumber(listed.size.toLong)} as the hub lists them; the rest are merged with one of those"
+          s"${Utils.formatNumber(listed)} as the hub lists them; the rest are merged with one of those"
       )
-    tallyCheck(fetchPublishedTotal(), listed.size.toLong, maxShortfall) match {
+    tallyCheck(fetchPublishedTotal(), listed, maxShortfall) match {
       case TallyMatches(message)    => logger.info(message)
       case TallyWithin(message)     => logger.warn(s"$hub TALLY GAP: $message")
       case TallyUnverified(message) if seed.isEmpty =>
@@ -739,10 +744,8 @@ class PrimoRefreshHarvester(
       s"$hub DISCOVERY FAILED: ${messageOf(e)}. The refresh goes ahead with the ids already " +
         s"banked, but records added since the last successful discovery run will be missing from it."
     )
-    dataRoot match {
-      case None =>
-        shout(logger, s"$hub DISCOVERY NOT RUN: no --output root was supplied, so there is nowhere to read or bank ids.")
-        Seq.empty
+    localRoot match {
+      case None => Seq.empty // `harvest` has said so: NO LOCAL DATA ROOT
       case Some(root) =>
         val banked = Try(new PrimoIdDiscovery(shortName, conf, root, cap, () => guardQuota())) match {
           case Failure(e) =>
@@ -1245,9 +1248,6 @@ object PrimoRefreshHarvester {
         .distinct
     }
   }
-
-  /** A data root that is not a path on this machine: `s3a://...` and the like. */
-  private[api] val RemoteRoot = """^[A-Za-z][A-Za-z0-9+.-]*://""".r
 
   sealed trait TallyOutcome { def message: String }
 

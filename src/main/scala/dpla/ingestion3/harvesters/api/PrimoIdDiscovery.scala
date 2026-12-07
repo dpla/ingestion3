@@ -125,6 +125,10 @@ class PrimoIdDiscovery(
     */
   private val unreliable = mutable.Set.empty[String]
 
+  // The bank is a directory on this machine. Under a remote root, `Paths.get`
+  // would quietly make one named after the URI.
+  require(!isRemote(dataRoot), s"Discovery keeps its ids on a local disk; --output $dataRoot is not one.")
+
   private val discoveryDir: Path =
     Paths.get(dataRoot, shortName, DiscoveryDirName)
 
@@ -653,6 +657,11 @@ private[api] case class Attempt(method: SlicingMethod, children: Seq[(Slice, Pro
 }
 
 object PrimoIdDiscovery {
+
+  private val RemoteRoot = """^[A-Za-z][A-Za-z0-9+.-]*://""".r
+
+  /** True for a data root that is not a path on this machine: `s3a://...` and the like. */
+  def isRemote(root: String): Boolean = RemoteRoot.pattern.matcher(root).find()
 
   val DefaultEndpoint = "https://api-na.hosted.exlibrisgroup.com/primo/v1/search"
   val DefaultFacet = "facet_newrecords"
@@ -1301,6 +1310,9 @@ object PrimoQuota {
 
   private val remaining = new java.util.concurrent.ConcurrentHashMap[String, Balance]()
 
+  /** The allowance is renewed at midnight GMT, so that is the day that counts. */
+  private def today: LocalDate = LocalDate.now(ZoneOffset.UTC)
+
   private val KeyParam = """[?&]apikey=([^&]+)""".r
 
   /** The API key a request URL carries, if any, as it was before encoding. */
@@ -1312,7 +1324,7 @@ object PrimoQuota {
   /** Notes what a response said is left. A missing or unreadable header
     * changes nothing: the last figure heard stands.
     */
-  def record(url: URL, header: Option[String]): Unit = record(url, header, LocalDate.now(ZoneOffset.UTC))
+  def record(url: URL, header: Option[String]): Unit = record(url, header, today)
 
   /** Within one GMT day the allowance only goes down, so the lowest figure
     * heard that day stands: responses from concurrent requests arrive out of
@@ -1330,10 +1342,11 @@ object PrimoQuota {
     )
 
   /** Requests left today for a key's institution, as last reported. `None`
-    * until a response has said.
+    * until a response has said so today: yesterday's figure says nothing
+    * about an allowance that has since been renewed.
     */
-  def remainingFor(apiKey: String): Option[Long] =
-    Option(remaining.get(apiKey)).map(_.left)
+  def remainingFor(apiKey: String, today: LocalDate = today): Option[Long] =
+    Option(remaining.get(apiKey)).filter(_.day == today).map(_.left)
 
   /** True once the institution has no more than `reserve` requests left. */
   def reserveReached(apiKey: String, reserve: Long): Boolean =
