@@ -281,15 +281,15 @@ class PrimoRefreshHarvester(
     // What the hub's published total counts: a record that is merged with
     // others is listed once for all of them. Counting records against that
     // total would let a merged record nobody listed make up for a listed one
-    // that was missed. Kept for each record as it was last read, so a record
-    // read twice, naming different members, is not counted under both names.
-    val listings = new ConcurrentHashMap[String, String]()
-    def countListed(): Long = new java.util.HashSet[String](listings.values).size.toLong
+    // that was missed. So what each record named is kept, as it was last
+    // read, and the groups are counted from that: see `listingCount`.
+    val named = new ConcurrentHashMap[String, Seq[String]]()
+    def countListed(): Long = listingCount(named.asScala)
     def keep(id: String, doc: JValue): Boolean = {
       val self = recordIdOf(doc).getOrElse(id)
-      val named = dedupMembersOf(doc, self)
-      named.foreach(members.add)
-      listings.put(self, listingOf(self, named))
+      val merged = dedupMembersOf(doc, self)
+      merged.foreach(members.add)
+      named.put(self, merged)
       val fresh = written.add(self)
       if (fresh) write(ApiRecord(id, compact(render(doc))))
       fresh
@@ -405,9 +405,9 @@ class PrimoRefreshHarvester(
         s"${Utils.formatNumber(tally.found.get().toLong)} by lookup " +
         s"(${Utils.formatNumber(tally.deadIds.size.toLong)} looked up and not found, ${tally.failed.get()} failed)"
     )
-    if (!tally.aliasedIds.isEmpty)
+    if (!tally.aliases.isEmpty)
       logger.warn(
-        s"${tally.aliasedIds.size} id(s) looked up were a second name for a record already held, and " +
+        s"${tally.aliases.size} id(s) looked up were a second name for a record already held, and " +
           s"were not written again. They will not be in the next seed."
       )
 
@@ -475,7 +475,7 @@ class PrimoRefreshHarvester(
     val harvested = spark.read.format("avro").load(tmpOutStr)
     // Last, and fatal if it fails: once this harvest is the seed, an id it did
     // not find is held nowhere but on this list.
-    bank.foreach(saveMissing(_, missing, tally))
+    bank.foreach(saveMissing(_, missing, tally, seeded))
     harvested
   } finally {
     // Every other way out of this method -- an empty seed, a refused route
@@ -508,8 +508,9 @@ class PrimoRefreshHarvester(
   /** Writes the not-found list as this harvest leaves it. Throws if it
     * cannot: the harvest must not become the next seed without it.
     */
-  private def saveMissing(dir: Path, before: Map[String, Missing], tally: LookupTally): Unit = {
-    val next = nextMissing(before, tally.deadIds.asScala.toSet, tally.aliasedIds.contains, LocalDate.now().toString)
+  private def saveMissing(dir: Path, before: Map[String, Missing], tally: LookupTally, seeded: Set[String]): Unit = {
+    val settled = tally.aliases.asScala.collect { case (id, record) if seeded(record) => id }.toSet
+    val next = nextMissing(before, tally.deadIds.asScala.toSet, settled, LocalDate.now().toString)
     Try(writeMissing(dir, next)) match {
       case Success(_) =>
         if (next.nonEmpty)
@@ -677,9 +678,10 @@ class PrimoRefreshHarvester(
                   tally.found.incrementAndGet()
                   if (viaFallback) tally.byFallback.incrementAndGet()
                 } else {
-                  tally.aliasedIds.add(id)
+                  val record = recordIdOf(doc).getOrElse(id)
+                  tally.aliases.put(id, record)
                   logger.warn(
-                    s"$id is another name for ${recordIdOf(doc).getOrElse(id)}, which is already held; " +
+                    s"$id is another name for $record, which is already held; " +
                       s"not written a second time"
                   )
                 }
@@ -1112,8 +1114,9 @@ object PrimoRefreshHarvester {
     val consecutiveForbidden = new AtomicInteger(0)
     // Ids a lookup asked for and was told do not exist.
     val deadIds: java.util.Set[String] = ConcurrentHashMap.newKeySet[String]()
-    // Ids that turned out to be a second name for a record already written.
-    val aliasedIds: java.util.Set[String] = ConcurrentHashMap.newKeySet[String]()
+    // Ids that turned out to be a second name for a record already written,
+    // each with the id that record goes by.
+    val aliases = new ConcurrentHashMap[String, String]()
     @volatile var routeLost: Option[String] = None
   }
 
@@ -1181,22 +1184,25 @@ object PrimoRefreshHarvester {
     * starts and finds it in its seed, which is the proof that the harvest that
     * found it was published. Taking it off here, before this harvest's output
     * is committed, would lose it if that commit then failed. The one id taken
-    * off here is a second name for a record held under another id: it will
-    * never be in a seed, and the record is not lost with it.
+    * off here is a second name for a record that this harvest's seed already
+    * held under its own id: the second name will never be in a seed itself,
+    * and the record is not lost with it. A second name for a record that is
+    * new to this harvest stays, as any found id does.
     *
     * @param before  the list the harvest started with, less what its seed held
     * @param gone    ids this harvest looked up and did not find
-    * @param aliased whether an id proved to be another name for a record held
+    * @param settled ids that proved to be another name for a record the seed
+    *                holds
     * @param today   the day to date a first miss from
     */
   def nextMissing(
       before: Map[String, Missing],
       gone: Set[String],
-      aliased: String => Boolean,
+      settled: Set[String],
       today: String
   ): Map[String, Missing] =
     (before.keySet ++ gone).toSeq.flatMap { id =>
-      if (aliased(id)) None
+      if (settled(id)) None
       else if (gone(id)) Some(id -> before.get(id).map(m => m.copy(misses = m.misses + 1)).getOrElse(Missing(1, today)))
       else before.get(id).map(id -> _)
     }.toMap
@@ -1207,17 +1213,32 @@ object PrimoRefreshHarvester {
   def lookupQueue(ids: Seq[String], written: java.util.Set[String]): Seq[String] =
     ids.distinct.filterNot(written.contains)
 
-  /** What a record is to the hub's published total: itself, or, when it is
-    * merged with others, the one name all of that group share. Search lists a
-    * merged group once and the total counts it once, so records are counted
-    * against the total by this and not one each.
+  /** How many records the hub's published total would count among those
+    * read. Search lists a group of merged records once and the total counts
+    * it once, so records are counted against the total by group and not one
+    * each.
     *
-    * The name is the least id of the record and those it names. Records of a
-    * group name each other, so they agree on it. Where they do not, more
-    * groups are counted than the hub lists, which errs towards passing as the
-    * plain record count did before.
+    * Two records are in one group when either names the other, directly or
+    * through a third. It does not take both to say so: the record search
+    * lists names the rest, and one of the rest, looked up by id, may name
+    * nobody.
+    *
+    * @param named each record read, with the ids it names as merged with it
     */
-  def listingOf(recordId: String, merged: Seq[String]): String = (recordId +: merged).min
+  def listingCount(named: Iterable[(String, Seq[String])]): Long = {
+    // Each id that has been joined to a group, and the id it was joined under.
+    val joined = scala.collection.mutable.HashMap.empty[String, String]
+    @scala.annotation.tailrec
+    def group(id: String): String = joined.get(id) match {
+      case Some(under) => group(under)
+      case None        => id
+    }
+    for ((record, merged) <- named; member <- merged) {
+      val (a, b) = (group(record), group(member))
+      if (a != b) joined.put(a, b)
+    }
+    named.iterator.map { case (record, _) => group(record) }.toSet.size.toLong
+  }
 
   /** The record ids a record names as merged with it.
     *

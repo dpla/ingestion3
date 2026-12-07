@@ -189,6 +189,9 @@ rm -f "$TMP/data/getty/discovery/$UNMERGED"
 call AWS_FAIL_SYNC=1 -- merge_not_found_list getty && fail "a merge that cannot read S3 fails" || pass "a merge that cannot read S3 fails"
 [ -f "$TMP/data/getty/discovery/$UNMERGED" ] && pass "a failed merge leaves the unmerged marker" || fail "a failed merge leaves the unmerged marker"
 [ "$(cat "$TMP/data/getty/discovery/$LIST")" = "$(printf 'B\t1\t2026-12-01')" ] && pass "a failed merge leaves the box's list as it was" || fail "a failed merge leaves the box's list as it was"
+rm -f "$TMP/data/getty/discovery/$UNMERGED"
+call TMPDIR="$TMP/no-such-dir" -- merge_not_found_list getty && fail "a merge with nowhere to work fails" || pass "a merge with nowhere to work fails"
+[ -f "$TMP/data/getty/discovery/$UNMERGED" ] && pass "a merge that could not start leaves the unmerged marker" || fail "a merge that could not start leaves the unmerged marker"
 # The harvest then runs on the box's list alone and rewrites it. Uploading
 # that as it stands would erase A from S3, the only place it is held.
 call -- upload_discovery_ids getty && pass "the next upload merges first and succeeds" || fail "the next upload merges first and succeeds"

@@ -592,15 +592,27 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     assert(!PrimoIdDiscovery.isRemote("data"))
   }
 
-  "listingOf" should "count a record that is not merged as itself" in {
-    assert(listingOf("alma5", Seq.empty) == "alma5")
+  "listingCount" should "count a record that is not merged as itself" in {
+    assert(listingCount(Seq("alma5" -> Seq.empty, "alma6" -> Seq.empty)) == 2)
   }
 
-  it should "give every record of a merged group the same name" in {
-    // Each names the others; the hub lists the three once.
+  it should "count a merged group once when each record names the others" in {
     val group = Seq("alma7", "alma3", "alma9")
-    val names = group.map(id => listingOf(id, group.filterNot(_ == id)))
-    assert(names.distinct == Seq("alma3"))
+    assert(listingCount(group.map(id => id -> group.filterNot(_ == id))) == 1)
+  }
+
+  it should "count a group once when only the listed record names the rest" in {
+    // Search listed alma1, which names alma2. alma2, looked up by id, names nobody.
+    assert(listingCount(Seq("alma1" -> Seq("alma2"), "alma2" -> Seq.empty)) == 1)
+    assert(listingCount(Seq("alma2" -> Seq.empty, "alma1" -> Seq("alma2"), "alma8" -> Seq.empty)) == 2)
+  }
+
+  it should "join records that share a member neither of them is" in {
+    assert(listingCount(Seq("alma1" -> Seq("alma3"), "alma2" -> Seq("alma3"))) == 1)
+  }
+
+  it should "not count a named record that was never read" in {
+    assert(listingCount(Seq("alma1" -> Seq("alma2", "alma3"))) == 1)
   }
 
   "selectsWholeView" should "know a bare wildcard search from a query that narrows the view" in {
@@ -639,12 +651,12 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
   // -- not found is not forgotten -------------------------------------------
 
   "nextMissing" should "start counting an id the first time it is not found" in {
-    val next = nextMissing(Map.empty, Set("alma1"), _ => false, "2026-12-07")
+    val next = nextMissing(Map.empty, Set("alma1"), Set.empty, "2026-12-07")
     assert(next == Map("alma1" -> Missing(1, "2026-12-07")))
   }
 
   it should "raise the count, and keep the first date, each harvest it stays missing" in {
-    val next = nextMissing(Map("alma1" -> Missing(2, "2026-08-01")), Set("alma1"), _ => false, "2026-12-07")
+    val next = nextMissing(Map("alma1" -> Missing(2, "2026-08-01")), Set("alma1"), Set.empty, "2026-12-07")
     assert(next == Map("alma1" -> Missing(3, "2026-08-01")))
   }
 
@@ -652,17 +664,17 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     // Found, but this harvest's output is not committed yet. If that commit
     // fails, the list is the only place the id is still held.
     val before = Map("alma1" -> Missing(3, "2026-08-01"))
-    assert(nextMissing(before, Set.empty, _ => false, "2026-12-07") == before)
+    assert(nextMissing(before, Set.empty, Set.empty, "2026-12-07") == before)
   }
 
-  it should "let go of an id that is another name for a record already held" in {
+  it should "let go of an id that is another name for a record the seed holds" in {
     val before = Map("alma1" -> Missing(3, "2026-08-01"), "alma2" -> Missing(1, "2026-11-01"))
     assert(nextMissing(before, Set.empty, Set("alma1"), "2026-12-07") == Map("alma2" -> Missing(1, "2026-11-01")))
   }
 
   it should "never drop an id for having been missing a long time" in {
     // Nothing is retired: an id stays, and stays asked for, until it is found.
-    val next = nextMissing(Map("alma1" -> Missing(40, "2020-01-01")), Set("alma1"), _ => false, "2026-12-07")
+    val next = nextMissing(Map("alma1" -> Missing(40, "2020-01-01")), Set("alma1"), Set.empty, "2026-12-07")
     assert(next == Map("alma1" -> Missing(41, "2020-01-01")))
   }
 

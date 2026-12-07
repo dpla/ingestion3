@@ -978,11 +978,13 @@ NOT_FOUND_UNMERGED="_NOT_FOUND.unmerged"
 # merge_not_found_list <hub> — fold S3's copy of the hub's not-found list into
 # the box's: every id the box lists stays as the box has it, and every id only
 # S3 lists is added. No list in S3 is not an error. Returns 1, and leaves the
-# box's list and a $NOT_FOUND_UNMERGED marker, if S3's copy could not be read.
+# box's list and a $NOT_FOUND_UNMERGED marker, if the merge could not be done.
+# The marker goes down first and comes off only on success, so no way of
+# failing part-way leaves the box's list looking merged.
 merge_not_found_list() {
     local hub="$1" dest="$DPLA_DATA/$1/discovery" src tmp rc=0
     src="$(s3_stage_uri "$hub" discovery)"
-    mkdir -p "$dest"
+    mkdir -p "$dest" && : > "$dest/$NOT_FOUND_UNMERGED" || return 1
     tmp="$(mktemp -d "${TMPDIR:-/tmp}/not-found.XXXXXX")" || return 1
     if aws s3 sync "$src/" "$tmp/" --exclude "*" --include "$NOT_FOUND_LIST" --only-show-errors; then
         if [[ -f "$tmp/$NOT_FOUND_LIST" ]]; then
@@ -995,7 +997,7 @@ merge_not_found_list() {
         rc=1
     fi
     rm -rf "$tmp"
-    if [[ $rc -eq 0 ]]; then rm -f "$dest/$NOT_FOUND_UNMERGED"; else : > "$dest/$NOT_FOUND_UNMERGED"; fi
+    [[ $rc -ne 0 ]] || rm -f "$dest/$NOT_FOUND_UNMERGED"
     return "$rc"
 }
 
