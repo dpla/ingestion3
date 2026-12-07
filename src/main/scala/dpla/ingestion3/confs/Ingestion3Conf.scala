@@ -62,8 +62,10 @@ class Ingestion3Conf(confFilePath: String, providerName: Option[String] = None)
         previous = getProp(providerConf, "harvest.delta.previous"),
         deletes = getProp(providerConf, "harvest.delta.deletes"),
         sleep = getProp(providerConf, "harvest.sleep"),
+        sliceEnabled = getProp(providerConf, "harvest.slice.enabled"),
+        quotaReserve = getProp(providerConf, "harvest.quota.reserve"),
         awsProfile = getProp(providerConf, "harvest.aws.profile"),
-        // Properties for id-seeded Primo harvests
+        // Properties for the lookup step of Primo harvests
         lookup = Lookup(
           query = getProp(providerConf, "harvest.lookup.query"),
           digitsOnly = getProp(providerConf, "harvest.lookup.digitsOnly"),
@@ -218,6 +220,13 @@ case class Harvest(
     previous: Option[String] = None, // Path to previously harvested records
     deletes: Option[String] = None, // Path to deletes
     sleep: Option[String] = None,
+    // Primo harvests: read the hub's set by slicing it before looking ids up.
+    // On unless set to false; a tenant that cannot be sliced is recognised and
+    // skipped, so this is only worth setting to save the requests that takes.
+    sliceEnabled: Option[String] = None,
+    // Primo harvests: stop once the institution's daily request allowance,
+    // which is shared with the library's own integrations, is down to this.
+    quotaReserve: Option[String] = None,
     awsProfile: Option[String] = None, // Named AWS profile for cross-account S3 access
     // Primo `newrecords` id discovery, run on its own schedule
     discovery: Discovery = Discovery()
@@ -239,7 +248,8 @@ case class Lookup(
     // With `query`: rows requested per lookup. Above 1 for a keyword-style
     // query that can match records other than the one asked for.
     limit: Option[String] = None,
-    // Concurrent lookups. Each worker pauses `harvest.sleep` between requests.
+    // Concurrent requests, for slicing and for lookups alike. Each worker
+    // pauses `harvest.sleep` between requests.
     workers: Option[String] = None,
     // Largest fraction of the hub's published total the harvest may fall short
     // by and still publish. Default 0.005.

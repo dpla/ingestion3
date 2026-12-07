@@ -141,10 +141,16 @@ call AWS_FAIL_SYNC_IDS=1 -- restore_discovery_ids getty && fail "ids that do not
 echo "--- 3b. upload_discovery_ids"
 reset
 mkdir -p "$TMP/data/getty/discovery"; printf 'A\n' > "$TMP/data/getty/discovery/20261120_090000.ids"; echo 20261120_090000 > "$TMP/data/getty/discovery/$MARKER"
+printf 'B\n' > "$TMP/data/getty/discovery/sliced-20261120_100000.ids"
+printf 'GETTY_X\t2\t2026-09-12\n' > "$TMP/data/getty/discovery/_NOT_FOUND.tsv"
+printf 'scratch\n' > "$TMP/data/getty/discovery/notes.txt"
 mkdir -p "$S3/getty/discovery"; printf 'OLD\n' > "$S3/getty/discovery/20261001_090000.ids"
 call -- upload_discovery_ids getty && pass "upload succeeds" || fail "upload succeeds"
 [ -f "$S3/getty/discovery/20261120_090000.ids" ] && [ -f "$S3/getty/discovery/$MARKER" ] \
   && pass "ids and the marker reach S3" || fail "ids and the marker reach S3"
+[ -f "$S3/getty/discovery/sliced-20261120_100000.ids" ] && pass "ids banked by slicing reach S3" || fail "ids banked by slicing reach S3"
+[ -f "$S3/getty/discovery/_NOT_FOUND.tsv" ] && pass "the not-found list reaches S3" || fail "the not-found list reaches S3"
+[ -f "$S3/getty/discovery/notes.txt" ] && fail "nothing else in the directory is uploaded" || pass "nothing else in the directory is uploaded"
 [ -f "$S3/getty/discovery/20261001_090000.ids" ] && pass "ids only in S3 are left alone" || fail "ids only in S3 are left alone"
 reset
 mkdir -p "$TMP/data/getty/discovery"; printf 'A\n' > "$TMP/data/getty/discovery/20261120_090000.ids"; echo 20261120_090000 > "$TMP/data/getty/discovery/$MARKER"

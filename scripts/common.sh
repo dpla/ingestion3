@@ -932,10 +932,12 @@ run_files_missing_in_s3() {
 # =============================================================================
 # Id-seeded hubs (PrimoRefreshHarvester): keeping the seed durable
 # =============================================================================
-# These hubs harvest by looking up ids they already hold: the previous harvest,
-# plus ids banked by discovery under <hub>/discovery/. Both are read from the
-# box's disk, which is not durable -- the box gets replaced. S3 holds a copy of
-# each, and these helpers bring them back before a run needs them.
+# These hubs look up every id they already hold that slicing the hub's set did
+# not return: the previous harvest, plus ids banked under <hub>/discovery/ by
+# discovery and by slicing, plus the list of ids earlier harvests did not find.
+# All are read from the box's disk, which is not durable -- the box gets
+# replaced. S3 holds a copy of each, and these helpers bring them back before a
+# run needs them.
 
 # id_seeded_hubs — hubs i3.conf gives a Primo view (harvest.discovery.viewParams),
 # one per line. A stand-in for "hubs harvested by PrimoRefreshHarvester", which
@@ -958,6 +960,11 @@ is_id_seeded_hub() {
 # ahead of the id files it vouches for: it always travels after them.
 DISCOVERY_MARKER="_LAST_COMPLETE_RUN"
 
+# The harvester's list of ids it asked for and did not find, kept beside the
+# banked ids (PrimoRefreshHarvester.MissingFileName). Each harvest asks for
+# them again, so losing it lets go of ids on a single empty answer.
+NOT_FOUND_LIST="_NOT_FOUND.tsv"
+
 # restore_discovery_ids <hub> — copy the hub's banked ids down from S3, then the
 # complete-run marker. Only ever adds or refreshes local files; nothing local is
 # deleted. A hub with nothing banked in S3 is not an error. If the ids do not
@@ -970,8 +977,8 @@ restore_discovery_ids() {
     aws s3 sync "$src/" "$dest/" --exclude "*" --include "$DISCOVERY_MARKER" --only-show-errors
 }
 
-# upload_discovery_ids <hub> — copy the hub's banked ids up to S3, then the
-# complete-run marker. Nothing in S3 is deleted. A hub with no discovery
+# upload_discovery_ids <hub> — copy the hub's banked ids and its not-found
+# list up to S3, then the complete-run marker. Nothing in S3 is deleted. A hub with no discovery
 # directory is not an error. If the ids do not all arrive, the marker is not
 # sent and 1 is returned.
 upload_discovery_ids() {
@@ -988,7 +995,7 @@ upload_discovery_ids() {
         cp -p "$src/$DISCOVERY_MARKER" "$snap/" || rc=1
     fi
     [[ $rc -ne 0 ]] \
-        || aws s3 sync "$src/" "$dest/" --exclude "*" --include "*.ids" --only-show-errors || rc=1
+        || aws s3 sync "$src/" "$dest/" --exclude "*" --include "*.ids" --include "$NOT_FOUND_LIST" --only-show-errors || rc=1
     [[ $rc -ne 0 ]] \
         || aws s3 sync "$snap/" "$dest/" --exclude "*" --include "$DISCOVERY_MARKER" --only-show-errors || rc=1
     rm -rf "$snap"
