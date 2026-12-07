@@ -505,9 +505,9 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
 
   "settingsFrom" should "slice unless a hub switches it off" in {
     assert(settingsFrom("mississippi", confOf()).slice)
-    assert(!settingsFrom("getty", withHarvest(_.copy(sliceEnabled = Some("false")))).slice)
+    assert(!settingsFrom("mississippi", withHarvest(_.copy(sliceEnabled = Some("false")))).slice)
     // A typo must not switch slicing off silently.
-    assert(settingsFrom("getty", withHarvest(_.copy(sliceEnabled = Some("flase")))).slice)
+    assert(settingsFrom("mississippi", withHarvest(_.copy(sliceEnabled = Some("flase")))).slice)
   }
 
   it should "leave a reserve of the institution's allowance by default, and let a hub set it" in {

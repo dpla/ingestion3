@@ -220,9 +220,8 @@ case class Harvest(
     previous: Option[String] = None, // Path to previously harvested records
     deletes: Option[String] = None, // Path to deletes
     sleep: Option[String] = None,
-    // Primo harvests: read the hub's set by slicing it before looking ids up.
-    // On unless set to false; a tenant that cannot be sliced is recognised and
-    // skipped, so this is only worth setting to save the requests that takes.
+    // Primo harvests: slicing is on, and this is normally unset. `false`
+    // forces lookups alone: see PrimoRefreshHarvester, STEP 1.
     sliceEnabled: Option[String] = None,
     // Primo harvests: stop once the institution's daily request allowance,
     // which is shared with the library's own integrations, is down to this.

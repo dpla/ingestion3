@@ -55,9 +55,11 @@ import scala.util.{Failure, Success, Try, Using}
   * only opts a hub into the weekly job.
   *
   * Not every tenant can be sliced. One that cannot is recognised from its own
-  * counts and the step reads nothing; `harvest.slice.enabled = false` skips
-  * the attempt. Either way the harvest goes on to step 2 with every id it
-  * holds.
+  * counts, in about 40 requests, and the step reads nothing; no hub needs
+  * configuring for that. `harvest.slice.enabled = false` is an override that
+  * forces lookups alone, for a tenant whose slicing misbehaves in a way its
+  * counts do not show. Either way the harvest goes on to step 2 with every
+  * id it holds.
   *
   * STEP 2: LOOK UP
   * ---------------
@@ -1001,8 +1003,8 @@ object PrimoRefreshHarvester {
     *                     (`harvest.lookup.workers`)
     * @param restSeconds  pause after each request, per worker (`harvest.sleep`)
     * @param maxShortfall tally tolerance (`harvest.lookup.maxShortfall`)
-    * @param slice        read the set by slicing it before looking ids up
-    *                     (`harvest.slice.enabled`, on unless set off)
+    * @param slice        read the set by slicing it before looking ids up.
+    *                     On unless `harvest.slice.enabled` overrides it
     * @param quotaReserve requests of the institution's daily allowance to
     *                     leave unspent (`harvest.quota.reserve`)
     */

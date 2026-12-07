@@ -731,8 +731,8 @@ Getty shortfall reached production in February 2026.
    discovery pass runs with it. Ids slicing reads that are held nowhere else
    are banked to `<hub>/discovery/sliced-*.ids`, so a run that fails later does
    not lose them. A tenant that cannot be sliced is recognised
-   from its own counts and logs `<HUB> NOT SLICED`. Getty is one; setting
-   `harvest.slice.enabled = false` for such a hub skips the attempt.
+   from its own counts, in about 40 requests, and logs `<HUB> NOT SLICED`.
+   Getty is one. No hub needs configuring for this.
 2. **Look up.** Every id held that step 1 did not return is looked up directly,
    one record per request, with no offset involved: the previous harvest's ids,
    ids banked by discovery, and ids that records read so far name as merged
@@ -777,7 +777,7 @@ cap twice in 2026 — and because what works on one tenant does not on the next.
 | `harvest.discovery.maxOffset` / `pageLimit` | Paging cap, as a hint to try first | `1999` / `1000` | `400` / `100` |
 | `harvest.lookup.query` (+ `digitsOnly`, `limit`) | Pins the lookup form instead of finding it | unset | unset |
 | `harvest.lookup.workers` | Concurrent requests, slicing and lookups alike | default `12` | default |
-| `harvest.slice.enabled` | Set `false` for a tenant that cannot be sliced, to skip finding that out | unset; `false` is recommended | unset (on) |
+| `harvest.slice.enabled` | Override: `false` forces a harvest by lookups alone, for a tenant whose slicing misbehaves in a way its counts do not show | unset | unset |
 | `harvest.quota.reserve` | Requests of the institution's daily allowance to leave unspent | default `20000` | default |
 | `harvest.lookup.maxShortfall` | Tally tolerance | default `0.005` | default |
 
