@@ -147,7 +147,9 @@ it **slices** the hub's set into pieces one query can page and reads them, it
 **looks up** by id every record it already knows that slicing did not return,
 and it **compares** the count with the hub's published total. Nothing special
 to run — `./scripts/ingest.sh <hub>` handles it. A hub needs only its view and
-base query in `i3.conf`; how to look a record up, how deep a query may page and
+base query in `i3.conf` (plus `harvest.discovery.partitionBaseFacets` when that
+query narrows the view: see the settings table in
+[scripts/SCRIPTS.md](../../scripts/SCRIPTS.md)); how to look a record up, how deep a query may page and
 whether the set can be sliced at all are worked out against the tenant on each
 run. Getty's cannot be sliced, so it is harvested by lookups alone. The detail
 is in [scripts/SCRIPTS.md](../../scripts/SCRIPTS.md) under "Primo hubs".

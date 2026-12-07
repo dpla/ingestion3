@@ -84,8 +84,10 @@ import scala.util.{Failure, Success, Try, Using}
   * record looks like on a day Primo's index is wrong about it. Ids not found
   * are kept in `<hub>/discovery/_NOT_FOUND.tsv`, with how many harvests in a
   * row each has been missing from, and asked for again by every later
-  * harvest until found. Nothing is retired automatically. Only a harvest
-  * that stood counts as one an id was missing from.
+  * harvest until found. Nothing is retired automatically. An id comes off
+  * the list when a harvest starts with it in its seed, or when it proves to
+  * be a second name for a record held under another id. A harvest that
+  * cannot save the list fails.
   *
   * In the same way, every id slicing reads that is held nowhere else is
   * banked under `<hub>/discovery/` as it finishes, so a run that fails after
@@ -94,8 +96,8 @@ import scala.util.{Failure, Success, Try, Using}
   * STEP 3: COMPARE
   * ---------------
   * The record count is compared with the tenant's own `info.total` for the
-  * hub's base query. A shortfall beyond the configured tolerance fails the
-  * harvest. This is the one check measured against the source rather than
+  * hub's base query, counting a group of merged records once as the hub
+  * does. A shortfall beyond the configured tolerance fails the harvest. This is the one check measured against the source rather than
   * against ids we hold.
   *
   * WHAT THIS STILL DOES NOT GUARANTEE
@@ -119,6 +121,9 @@ import scala.util.{Failure, Success, Try, Using}
   * the hub's whole institution: see [[PrimoQuota]]. The harvest stops itself
   * while `harvest.quota.reserve` requests are still left, so that it cannot
   * be the reason a library's own systems are refused until midnight GMT.
+  * Every request it makes is behind that guard, discovery's included. The
+  * guard goes by what the last response reported, so the requests already on
+  * their way when it trips still go: up to one per worker.
   *
   * THE SEED
   * --------
@@ -267,9 +272,16 @@ class PrimoRefreshHarvester(
     // Ids named by a record that was read as merged with it. Search lists one
     // record of such a group, so these are found only by being named.
     val members = ConcurrentHashMap.newKeySet[String]()
+    // What the hub's published total counts: a record that is merged with
+    // others is listed once for all of them. Counting records against that
+    // total would let a merged record nobody listed make up for a listed one
+    // that was missed.
+    val listed = ConcurrentHashMap.newKeySet[String]()
     def keep(id: String, doc: JValue): Boolean = {
       val self = recordIdOf(doc).getOrElse(id)
-      dedupMembersOf(doc, self).foreach(members.add)
+      val named = dedupMembersOf(doc, self)
+      named.foreach(members.add)
+      listed.add(listingOf(self, named))
       val fresh = written.add(self)
       if (fresh) write(ApiRecord(id, compact(render(doc))))
       fresh
@@ -286,12 +298,13 @@ class PrimoRefreshHarvester(
         s"$hub NO LOCAL DATA ROOT (--output ${dataRoot.getOrElse("not given")}): ids found by slicing are " +
           s"not banked, and ids this harvest does not find are not kept to ask for again."
       )
+    val seeded = seed.toSet
     // Ids that earlier harvests asked for and did not find. See NOT FOUND IS
-    // NOT FORGOTTEN in the class comment.
-    val missing = bank.map(readMissing).getOrElse(Map.empty)
+    // NOT FORGOTTEN in the class comment. One that is in the seed has been
+    // found since, by a harvest that stood, and is done with.
+    val missing = bank.map(readMissing).getOrElse(Map.empty).filterNot { case (id, _) => seeded(id) }
 
     // STEP 1: read what the hub publishes today, a page at a time.
-    val seeded = seed.toSet
     val cap = Option.when(settings.slice)(measuredCap())
     val sliced =
       try cap.map(slicePass(_, (id, doc) => keep(id, doc)))
@@ -326,14 +339,15 @@ class PrimoRefreshHarvester(
         s"${Utils.formatNumber(queue.size.toLong)} are still to look up"
     )
 
-    // Ids that cannot add up to what the hub publishes can only end in a
-    // failed tally check, hours and thousands of requests from now. One
-    // request says so up front.
-    tallyCheck(fetchPublishedTotal(), written.size.toLong + queue.size, maxShortfall) match {
+    // Said up front, and not acted on: the hub's total is read again at the
+    // end, and it can fall while the lookups run. Only that reading decides.
+    // An id named as merged belongs to a group already counted in `listed`.
+    val unlisted = queue.count(id => !members.contains(id))
+    tallyCheck(fetchPublishedTotal(), listed.size.toLong + unlisted, maxShortfall) match {
       case TallyShort(message) =>
-        throw new RuntimeException(
-          s"Not starting the lookups: even if every id still held resolves, the harvest cannot " +
-            s"reach the hub's published total. $message"
+        logger.warn(
+          s"Even if every id still held resolves, the harvest looks unable to reach the hub's " +
+            s"published total as it stands now. $message"
         )
       case _ => ()
     }
@@ -387,9 +401,9 @@ class PrimoRefreshHarvester(
         s"${Utils.formatNumber(tally.found.get().toLong)} by lookup " +
         s"(${Utils.formatNumber(tally.deadIds.size.toLong)} looked up and not found, ${tally.failed.get()} failed)"
     )
-    if (tally.aliased.get() > 0)
+    if (!tally.aliasedIds.isEmpty)
       logger.warn(
-        s"${tally.aliased.get()} id(s) looked up were a second name for a record already held, and " +
+        s"${tally.aliasedIds.size} id(s) looked up were a second name for a record already held, and " +
           s"were not written again. They will not be in the next seed."
       )
 
@@ -429,10 +443,16 @@ class PrimoRefreshHarvester(
 
     // STEP 3: everything above measures the run against ids we hold. This
     // measures it against what the hub says it publishes. Asked for last, so
-    // the target is as close in time to the tally as it gets. It counts what
-    // search lists: on a tenant that merges records it is an undercount, and
-    // passing it does not show the merged ones were all found.
-    tallyCheck(fetchPublishedTotal(), written.size.toLong, maxShortfall) match {
+    // the target is as close in time to the tally as it gets. The hub counts
+    // what search lists, one for each group of merged records, so that is
+    // what is counted here too: passing does not show the merged ones were
+    // all found.
+    if (listed.size != written.size)
+      logger.info(
+        s"${Utils.formatNumber(written.size.toLong)} record(s) written make up " +
+          s"${Utils.formatNumber(listed.size.toLong)} as the hub lists them; the rest are merged with one of those"
+      )
+    tallyCheck(fetchPublishedTotal(), listed.size.toLong, maxShortfall) match {
       case TallyMatches(message)    => logger.info(message)
       case TallyWithin(message)     => logger.warn(s"$hub TALLY GAP: $message")
       case TallyUnverified(message) if seed.isEmpty =>
@@ -448,9 +468,9 @@ class PrimoRefreshHarvester(
     // Flush and close the Avro writer before Spark reads the file (issue #760).
     closeWriterOnce()
     val harvested = spark.read.format("avro").load(tmpOutStr)
-    // Last, with the harvest standing: a run that failed is not a harvest an
-    // id was missing from.
-    bank.foreach(saveMissing(_, missing, tally, written))
+    // Last, and fatal if it fails: once this harvest is the seed, an id it did
+    // not find is held nowhere but on this list.
+    bank.foreach(saveMissing(_, missing, tally))
     harvested
   } finally {
     // Every other way out of this method -- an empty seed, a refused route
@@ -480,28 +500,21 @@ class PrimoRefreshHarvester(
       }
     }
 
-  /** Writes the not-found list as this harvest leaves it. */
-  private def saveMissing(
-      dir: Path,
-      before: Map[String, Missing],
-      tally: LookupTally,
-      written: java.util.Set[String]
-  ): Unit = {
-    val next = nextMissing(
-      before,
-      tally.deadIds.asScala.toSet,
-      id => written.contains(id) || tally.resolved.contains(id),
-      LocalDate.now().toString
-    )
+  /** Writes the not-found list as this harvest leaves it. Throws if it
+    * cannot: the harvest must not become the next seed without it.
+    */
+  private def saveMissing(dir: Path, before: Map[String, Missing], tally: LookupTally): Unit = {
+    val next = nextMissing(before, tally.deadIds.asScala.toSet, tally.aliasedIds.contains, LocalDate.now().toString)
     Try(writeMissing(dir, next)) match {
       case Success(_) =>
         if (next.nonEmpty)
           logger.info(s"${next.size} id(s) are on the not-found list (${dir.resolve(MissingFileName)})")
       case Failure(e) =>
-        shout(
-          logger,
-          s"$hub NOT-FOUND LIST NOT SAVED: ${messageOf(e)}. The ${tally.deadIds.size} id(s) this harvest " +
-            s"did not find will not be asked for again."
+        throw new RuntimeException(
+          s"$hub: the not-found list could not be saved (${messageOf(e)}). ${tally.deadIds.size} id(s) this " +
+            s"harvest did not find are in neither its output nor that list, so publishing it would let " +
+            s"them go. Refusing to publish; fix ${dir.resolve(MissingFileName)} and re-run.",
+          e
         )
     }
   }
@@ -512,7 +525,8 @@ class PrimoRefreshHarvester(
     tenant,
     PrimoIdDiscovery.configuredCap(shortName, conf.harvest.discovery),
     (settings.restSeconds * 1000).toLong,
-    logger
+    logger,
+    () => guardQuota()
   )
 
   /** Step 1: reads the hub's set by slicing it.
@@ -525,6 +539,13 @@ class PrimoRefreshHarvester(
     */
   private def slicePass(cap: Cap, onDoc: (String, JValue) => Unit): SlicePassResult = {
     val d = conf.harvest.discovery
+    if (!tenant.titleCutsStayInSet)
+      shout(
+        logger,
+        s"$hub NOT CUT BY TITLE: harvest.query (${tenant.baseQuery}) narrows the view and " +
+          s"harvest.discovery.partitionBaseFacets does not restate it, so a title slice would read records " +
+          s"the hub does not publish. Slicing by date only, or not at all if dates do not divide the set."
+      )
     logger.info(
       s"Slicing with ${settings.workers} worker(s); one query reaches ${cap.ceiling} record(s) " +
         s"at ${cap.pageLimit} per page"
@@ -536,6 +557,7 @@ class PrimoRefreshHarvester(
       settings.workers,
       sliceSearch,
       onDoc,
+      titleCuts = tenant.titleCutsStayInSet,
       label = shortName,
       // The same field and alphabet discovery cuts its window by.
       titleField = d.partitionField.getOrElse(PrimoIdDiscovery.DefaultPartitionField),
@@ -646,12 +668,11 @@ class PrimoRefreshHarvester(
             lookup(forms, id) match {
               case Looked(Retrieved(doc), viaFallback) =>
                 tally.consecutiveForbidden.set(0)
-                tally.resolved.add(id)
                 if (keep(id, doc)) {
                   tally.found.incrementAndGet()
                   if (viaFallback) tally.byFallback.incrementAndGet()
                 } else {
-                  tally.aliased.incrementAndGet()
+                  tally.aliasedIds.add(id)
                   logger.warn(
                     s"$id is another name for ${recordIdOf(doc).getOrElse(id)}, which is already held; " +
                       s"not written a second time"
@@ -723,7 +744,7 @@ class PrimoRefreshHarvester(
         shout(logger, s"$hub DISCOVERY NOT RUN: no --output root was supplied, so there is nowhere to read or bank ids.")
         Seq.empty
       case Some(root) =>
-        Try(new PrimoIdDiscovery(shortName, conf, root, cap)) match {
+        val banked = Try(new PrimoIdDiscovery(shortName, conf, root, cap, () => guardQuota())) match {
           case Failure(e) =>
             failed(e)
             Seq.empty
@@ -735,6 +756,10 @@ class PrimoRefreshHarvester(
             }
             discovery.loadKnownIds(discovery.idFileNames()).toSeq.sorted
         }
+        // Discovery reports a request the guard refused as one more failure
+        // of its own. If that is what stopped it, stop here, and say why.
+        guardQuota()
+        banked
     }
   }
 
@@ -1079,14 +1104,13 @@ object PrimoRefreshHarvester {
   /** Counters shared by the workers of the lookup step. */
   class LookupTally {
     val found = new AtomicInteger(0)
-    val aliased = new AtomicInteger(0)
     val failed = new AtomicInteger(0)
     val byFallback = new AtomicInteger(0)
     val consecutiveForbidden = new AtomicInteger(0)
     // Ids a lookup asked for and was told do not exist.
     val deadIds: java.util.Set[String] = ConcurrentHashMap.newKeySet[String]()
-    // Ids a lookup returned a record for, whatever id that record reports.
-    val resolved: java.util.Set[String] = ConcurrentHashMap.newKeySet[String]()
+    // Ids that turned out to be a second name for a record already written.
+    val aliasedIds: java.util.Set[String] = ConcurrentHashMap.newKeySet[String]()
     @volatile var routeLost: Option[String] = None
   }
 
@@ -1147,25 +1171,29 @@ object PrimoRefreshHarvester {
     } finally Files.deleteIfExists(draft)
   }
 
-  /** The not-found list after a harvest that stood.
+  /** The not-found list as a harvest leaves it.
     *
-    * An id that was found, by any route, comes off it. One that was looked up
-    * and not found goes on, or has its count raised. One that was not asked
-    * about is left as it is.
+    * An id that was looked up and not found goes on, or has its count raised.
+    * An id that was found STAYS, for now: it comes off when a later harvest
+    * starts and finds it in its seed, which is the proof that the harvest that
+    * found it was published. Taking it off here, before this harvest's output
+    * is committed, would lose it if that commit then failed. The one id taken
+    * off here is a second name for a record held under another id: it will
+    * never be in a seed, and the record is not lost with it.
     *
-    * @param before the list the harvest started with
-    * @param gone   ids this harvest looked up and did not find
-    * @param found  whether this harvest holds a record for an id
-    * @param today  the day to date a first miss from
+    * @param before  the list the harvest started with, less what its seed held
+    * @param gone    ids this harvest looked up and did not find
+    * @param aliased whether an id proved to be another name for a record held
+    * @param today   the day to date a first miss from
     */
   def nextMissing(
       before: Map[String, Missing],
       gone: Set[String],
-      found: String => Boolean,
+      aliased: String => Boolean,
       today: String
   ): Map[String, Missing] =
     (before.keySet ++ gone).toSeq.flatMap { id =>
-      if (found(id)) None
+      if (aliased(id)) None
       else if (gone(id)) Some(id -> before.get(id).map(m => m.copy(misses = m.misses + 1)).getOrElse(Missing(1, today)))
       else before.get(id).map(id -> _)
     }.toMap
@@ -1175,6 +1203,18 @@ object PrimoRefreshHarvester {
     */
   def lookupQueue(ids: Seq[String], written: java.util.Set[String]): Seq[String] =
     ids.distinct.filterNot(written.contains)
+
+  /** What a record is to the hub's published total: itself, or, when it is
+    * merged with others, the one name all of that group share. Search lists a
+    * merged group once and the total counts it once, so records are counted
+    * against the total by this and not one each.
+    *
+    * The name is the least id of the record and those it names. Records of a
+    * group name each other, so they agree on it. Where they do not, more
+    * groups are counted than the hub lists, which errs towards passing as the
+    * plain record count did before.
+    */
+  def listingOf(recordId: String, merged: Seq[String]): String = (recordId +: merged).min
 
   /** The record ids a record names as merged with it.
     *

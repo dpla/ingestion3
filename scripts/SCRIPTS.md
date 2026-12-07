@@ -740,13 +740,20 @@ Getty shortfall reached production in February 2026.
    goes on `<hub>/discovery/_NOT_FOUND.tsv` and is asked for again by later
    harvests until it is found. Nothing is retired automatically; the list
    records how many harvests in a row each id has been missing from.
-3. **Compare.** The record count is checked against the hub's published total.
+3. **Compare.** What was read is checked against the hub's published total,
+   counting a group of merged records once, as the hub does.
 
 Two things about step 2 are easy to miss. A tenant that merges duplicate-looking
 records lists **one record per group** in search results, so slicing never sees
 the others; on MWDL that hid 7% of one source. The listed record names them
 (`pnx.display.dedupmemberids`) and each is looked up. And the published total
-counts groups, so on such a tenant the tally is an undercount.
+counts groups, so the tally counts them the same way: it checks that every
+group was reached, and says nothing about whether every merged record was.
+
+A title slice replaces the hub's base query in the request, so it is only used
+when `partitionBaseFacets` restates that query or the query is a bare wildcard
+(the whole view). Otherwise the harvest logs `<HUB> NOT CUT BY TITLE` and
+slices by date alone, or not at all if dates do not divide the set.
 
 **The request allowance.** Ex Libris counts every request against a daily
 allowance that belongs to the hub's whole institution — all its keys, the
@@ -755,9 +762,13 @@ spent, everything is refused with a 429 until then. Measured in December 2026:
 Mississippi 200,000 a day, MWDL 520,000, Getty 1,000,000. The harvester reads
 what is left from each response (`X-Exl-Api-Remaining`) and stops itself, with
 an error naming `harvest.quota.reserve`, while that many requests remain.
-Re-run after midnight GMT.
+Re-run after midnight GMT. Every request of a harvest is behind that guard,
+discovery's included. It goes by what the last response reported, so requests
+already on their way when it trips still go: the reserve can be passed by up
+to one request per worker.
 
-**A hub needs two things in `i3.conf`: its view and its base query.**
+**A hub needs two things in `i3.conf`: its view and its base query** (and
+`partitionBaseFacets`, below, when that query narrows the view).
 Everything else the tenant differs on is worked out against it on each run,
 because none of it can be relied on to stay put — Ex Libris changed the paging
 cap twice in 2026 — and because what works on one tenant does not on the next.
@@ -773,7 +784,7 @@ cap twice in 2026 — and because what works on one tenant does not on the next.
 |-----|---------|-------|-------------|
 | `harvest.query` | **Required.** The hub's whole published set; the tally target | `facet_local5,exact,DPLA` | `any,contains,**` |
 | `harvest.discovery.viewParams` | **Required.** The Primo view | `vid=DPLA,...` | `vid=01USM_INST:MDL,...` |
-| `harvest.discovery.partitionBaseFacets` | The base query restated as facets; added to every lookup and every title-prefix slice. **Needed whenever `harvest.query` narrows the view** | `facet_local5,include,DPLA` | unset |
+| `harvest.discovery.partitionBaseFacets` | The base query restated as facets; added to every lookup and every title-prefix slice. **Needed whenever `harvest.query` narrows the view**: without it lookups see the whole view, and nothing is cut by title | `facet_local5,include,DPLA` | unset |
 | `harvest.discovery.maxOffset` / `pageLimit` | Paging cap, as a hint to try first | `1999` / `1000` | `400` / `100` |
 | `harvest.lookup.query` (+ `digitsOnly`, `limit`) | Pins the lookup form instead of finding it | unset | unset |
 | `harvest.lookup.workers` | Concurrent requests, slicing and lookups alike | default `12` | default |
@@ -808,8 +819,11 @@ before the next one restores from S3
 whatever is missing: banked ids always (`restore_discovery_ids`), and the newest
 complete harvest only when the box holds none (`restore_seed_harvest`).
 `discover.sh` restores banked ids before each run and uploads them after.
-The list of ids not found (`_NOT_FOUND.tsv`) is uploaded and restored with the
-id files.
+The list of ids not found (`_NOT_FOUND.tsv`) travels with the id files, but
+it is rewritten by every harvest, so S3's copy is folded into the box's
+(`merge_not_found_list`) and never copied over it. If S3's copy cannot be read,
+the box's list is not uploaded until it has been: a `_NOT_FOUND.unmerged`
+file on the box marks that. A harvest that cannot save the list fails.
 In both directions the id files travel first and `_LAST_COMPLETE_RUN` only once
 they have all arrived (`restore_discovery_ids`, `upload_discovery_ids`): that
 marker is what lets the next run narrow its window, so it must never be

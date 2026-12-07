@@ -32,6 +32,7 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
       rangesIgnored: Boolean = false
   ) {
     val requests = new AtomicInteger(0)
+    val asked = new java.util.concurrent.ConcurrentLinkedQueue[String]()
 
     private val Range = """facet_searchcreationdate,(include|exclude),\[(\d+) TO (\d+)\]""".r
 
@@ -53,6 +54,7 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
 
     def search(query: SliceQuery): Try[JValue] = {
       requests.incrementAndGet()
+      asked.add(query.q)
       if (query.offset + query.limit > cap.ceiling && query.limit > 1)
         return Failure(new RuntimeException("Code: 403\nMessage: offset exceeded"))
       val hits = records.filter(matches(_, query.q, query.facets))
@@ -71,7 +73,12 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
 
   private val cap = Cap(maxOffset = 40, pageLimit = 10) // one query reaches 50 records
 
-  private def run(records: Seq[Rec], tenant: Option[Tenant] = None, workers: Int = 4): (Set[String], SlicePassResult, Tenant) = {
+  private def run(
+      records: Seq[Rec],
+      tenant: Option[Tenant] = None,
+      workers: Int = 4,
+      titleCuts: Boolean = true
+  ): (Set[String], SlicePassResult, Tenant) = {
     val t = tenant.getOrElse(new Tenant(records, cap))
     val read = ConcurrentHashMap.newKeySet[String]()
     val result = new PrimoSlicePass(
@@ -80,7 +87,8 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
       cap = cap,
       workers = workers,
       search = t.search,
-      onDoc = (id, _) => read.add(id)
+      onDoc = (id, _) => read.add(id),
+      titleCuts = titleCuts
     ).run()
     (read.asScala.toSet, result, t)
   }
@@ -229,6 +237,43 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     result.supported shouldBe true
     result.complete shouldBe false
     result.shortfalls.mkString should include("dated 1910")
+  }
+
+  it should "cut by date only when a title clause would leave the hub's set" in {
+    // 1900-1904 fit in one query each; 1910 does not, and may not be cut by
+    // title, so it is read as far as one query reaches and reported.
+    val small = for (y <- 1900 to 1904; i <- 1 to 30) yield Rec(s"s$y-$i", s"${words(i % 10)} $i", Some(y))
+    val big = (1 to 200).map(i => Rec(f"b$i%04d", s"${words(i % 10)} ${words((i / 10) % 10)} $i", Some(1910)))
+    val tenant = new Tenant(small ++ big, cap)
+    val (read, result, _) = run(small ++ big, Some(tenant), titleCuts = false)
+    ids(small).subsetOf(read) shouldBe true
+    result.supported shouldBe true
+    result.shortfalls.mkString should include("dated 1910")
+    tenant.asked.asScala.exists(_.startsWith("title,")) shouldBe false
+  }
+
+  it should "say it cannot slice at all when dates do not divide the set and titles may not" in {
+    val records = (1 to 300).map(i => Rec(f"p$i%04d", s"${words(i % 10)} $i", Some(1950)))
+    val tenant = new Tenant(records, cap, datesIndexed = false)
+    val (read, result, _) = run(records, Some(tenant), titleCuts = false)
+    result.supported shouldBe false
+    read shouldBe Set.empty
+    tenant.asked.asScala.exists(_.startsWith("title,")) shouldBe false
+  }
+
+  it should "read the half of a range it could count when the other half could not be" in {
+    val records = for (y <- 1900 to 1907; i <- 1 to 20) yield Rec(s"h$y-$i", s"${words(i % 10)} $i", Some(y))
+    val inner = new Tenant(records, cap)
+    val failing = new Tenant(records, cap) {
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit == 1 && query.facets.exists(_.contains("TO 9999]")) && !query.facets.exists(_.contains("[0 TO")))
+          Failure(new RuntimeException("timed out"))
+        else inner.search(query)
+    }
+    val (read, result, _) = run(records, Some(failing))
+    read.nonEmpty shouldBe true
+    result.complete shouldBe false
+    result.shortfalls.mkString should include("could not be counted")
   }
 
   it should "stop outright when a request throws" in {

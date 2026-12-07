@@ -90,6 +90,11 @@ case class SlicePassResult(
   *                   the pass outright (a spent quota, a lost route)
   * @param onDoc      called with every record read and its id; the same
   *                   record can arrive more than once, from any worker thread
+  * @param titleCuts  whether a title clause stays inside the hub's set (see
+  *                   `PrimoTenant.titleCutsStayInSet`). Without it only dates
+  *                   cut: a slice they cannot cut small enough is read as far
+  *                   as one query reaches, and a set they do not divide at
+  *                   all is reported as one that cannot be sliced
   */
 class PrimoSlicePass(
     baseQuery: String,
@@ -98,6 +103,7 @@ class PrimoSlicePass(
     workers: Int,
     search: SliceQuery => Try[JValue],
     onDoc: (String, JValue) => Unit,
+    titleCuts: Boolean = true,
     label: String = "primo",
     titleField: String = PrimoIdDiscovery.DefaultPartitionField,
     alphabet: Seq[String] = PrimoIdDiscovery.splitChars(PrimoIdDiscovery.DefaultAlphabet),
@@ -154,12 +160,19 @@ class PrimoSlicePass(
               logger.info(s"$label: $total row(s) published; $dated dated, $undated undated")
               submit(cutByDate(MinYear, MaxYear, dated))
               if (undated > 0) submit(cutByTitle(Seq(Undated), "", undated, "undated"))
-            case (dated, undated) =>
+            case (dated, undated) if titleCuts =>
               logger.info(
                 s"$label: creation dates do not divide the set " +
                   s"(dated ${dated.getOrElse("?")}, undated ${undated.getOrElse("?")}, of $total); cutting by title alone"
               )
               submit(cutByTitle(Seq.empty, "", total, "the whole set"))
+            case (dated, undated) =>
+              unsupported.set(
+                Some(
+                  s"creation dates do not divide the set (dated ${dated.getOrElse("?")}, undated " +
+                    s"${undated.getOrElse("?")}, of $total) and title cuts are not available"
+                )
+              )
           }
       }
       idle.synchronized(while (pending.get() > 0) idle.wait(1000))
@@ -212,15 +225,22 @@ class PrimoSlicePass(
             shortfalls.add(s"dated $lo-$hi holds $total row(s) but its halves hold $lower + $upper")
           submit(cutByDate(lo, mid, lower))
           submit(cutByDate(mid + 1, hi, upper))
-        case _ =>
-          shortfalls.add(s"dated $lo-$hi could not be divided: a half could not be counted; $total row(s) unread")
+        case (lower, upper) =>
+          // Read the half that could be counted; only the other is lost.
+          lower.foreach(n => submit(cutByDate(lo, mid, n)))
+          upper.foreach(n => submit(cutByDate(mid + 1, hi, n)))
+          val lost = Seq(lower -> s"$lo-$mid", upper -> s"${mid + 1}-$hi").collect { case (None, range) => range }
+          shortfalls.add(
+            s"dated ${lost.mkString(" and ")} could not be counted and was not read; " +
+              s"up to ${total - lower.getOrElse(0) - upper.getOrElse(0)} of the $total row(s) dated $lo-$hi"
+          )
       }
     }
 
   /** Cuts a slice by the next character of the title. */
   private def cutByTitle(facets: Seq[String], prefix: String, total: Int, what: String): Unit = {
     val here = name(what, prefix)
-    if (total <= cap.ceiling || titleBroken.get() || prefix.length >= maxPrefixLength) {
+    if (total <= cap.ceiling || !titleCuts || titleBroken.get() || prefix.length >= maxPrefixLength) {
       read(prefix, facets, total, here)
       return
     }

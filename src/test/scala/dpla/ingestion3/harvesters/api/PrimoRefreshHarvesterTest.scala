@@ -586,6 +586,44 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     assert(!PrimoIdDiscovery.RefusalStatuses(429) && !PrimoIdDiscovery.RefusalStatuses(500))
   }
 
+  "listingOf" should "count a record that is not merged as itself" in {
+    assert(listingOf("alma5", Seq.empty) == "alma5")
+  }
+
+  it should "give every record of a merged group the same name" in {
+    // Each names the others; the hub lists the three once.
+    val group = Seq("alma7", "alma3", "alma9")
+    val names = group.map(id => listingOf(id, group.filterNot(_ == id)))
+    assert(names.distinct == Seq("alma3"))
+  }
+
+  "selectsWholeView" should "know a bare wildcard search from a query that narrows the view" in {
+    assert(PrimoIdDiscovery.selectsWholeView("any,contains,**"))
+    assert(PrimoIdDiscovery.selectsWholeView("any,contains,*"))
+    assert(!PrimoIdDiscovery.selectsWholeView("facet_local5,exact,DPLA"))
+    assert(!PrimoIdDiscovery.selectsWholeView("any,contains,http"))
+    assert(!PrimoIdDiscovery.selectsWholeView("any,contains,"))
+    assert(!PrimoIdDiscovery.selectsWholeView(null))
+  }
+
+  "titleCutsStayInSet" should "hold where the base query is restated or was the whole view" in {
+    assert(getty.titleCutsStayInSet) // narrowed, and restated as a facet
+    assert(mississippi.titleCutsStayInSet) // the whole view
+    assert(!getty.copy(baseFacets = Seq.empty).titleCutsStayInSet) // narrowed, not restated
+  }
+
+  "PrimoQuota" should "not let a late response raise the balance within a day" in {
+    val url = new java.net.URL("https://api.example/primo/v1/search?q=x&apikey=quota-order-key")
+    val day = java.time.LocalDate.of(2026, 12, 7)
+    PrimoQuota.record(url, Some("20010"), day)
+    PrimoQuota.record(url, Some("19990"), day)
+    PrimoQuota.record(url, Some("20005"), day) // sent earlier, answered later
+    assert(PrimoQuota.remainingFor("quota-order-key").contains(19990L))
+    // Midnight GMT: the allowance is new, and so is the figure.
+    PrimoQuota.record(url, Some("519998"), day.plusDays(1))
+    assert(PrimoQuota.remainingFor("quota-order-key").contains(519998L))
+  }
+
   "searchUrl" should "carry a sort order only when one is asked for" in {
     assert(!mississippi.searchUrl("any,contains,**", Seq.empty, 0, 10).toString.contains("sort="))
     assert(mississippi.searchUrl("any,contains,**", Seq.empty, 0, 10, Some("title")).toString.contains("sort=title"))
@@ -603,15 +641,16 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     assert(next == Map("alma1" -> Missing(3, "2026-08-01")))
   }
 
-  it should "take an id off the list as soon as any route finds it" in {
-    val before = Map("alma1" -> Missing(3, "2026-08-01"), "alma2" -> Missing(9, "2025-01-01"))
-    assert(nextMissing(before, Set.empty, Set("alma1", "alma2"), "2026-12-07").isEmpty)
+  it should "keep an id that was found until a harvest starts with it in its seed" in {
+    // Found, but this harvest's output is not committed yet. If that commit
+    // fails, the list is the only place the id is still held.
+    val before = Map("alma1" -> Missing(3, "2026-08-01"))
+    assert(nextMissing(before, Set.empty, _ => false, "2026-12-07") == before)
   }
 
-  it should "leave an id as it is when this harvest did not ask about it" in {
-    val before = Map("alma9" -> Missing(4, "2026-01-01"))
-    assert(nextMissing(before, Set("alma1"), _ => false, "2026-12-07") ==
-      before + ("alma1" -> Missing(1, "2026-12-07")))
+  it should "let go of an id that is another name for a record already held" in {
+    val before = Map("alma1" -> Missing(3, "2026-08-01"), "alma2" -> Missing(1, "2026-11-01"))
+    assert(nextMissing(before, Set.empty, Set("alma1"), "2026-12-07") == Map("alma2" -> Missing(1, "2026-11-01")))
   }
 
   it should "never drop an id for having been missing a long time" in {

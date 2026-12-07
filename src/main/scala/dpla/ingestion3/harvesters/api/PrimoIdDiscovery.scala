@@ -13,7 +13,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths}
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
-import java.time.{Duration, LocalDate, LocalDateTime}
+import java.time.{Duration, LocalDate, LocalDateTime, ZoneOffset}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters._
 import scala.util.{Failure, Success, Try}
@@ -84,7 +84,10 @@ class PrimoIdDiscovery(
     conf: i3Conf,
     dataRoot: String,
     // The tenant's paging cap, when the caller has just measured it.
-    knownCap: Option[Cap] = None
+    knownCap: Option[Cap] = None,
+    // Called before every request this makes. A harvest passes its quota
+    // guard, which throws to refuse the request.
+    beforeRequest: () => Unit = () => ()
 ) {
 
   import PrimoIdDiscovery._
@@ -106,8 +109,9 @@ class PrimoIdDiscovery(
   private val partitionField: String =
     d.partitionField.getOrElse(DefaultPartitionField)
 
+  // No alphabet, no title cuts: see `PrimoTenant.titleCutsStayInSet`.
   private val alphabet: Seq[String] =
-    splitChars(d.partitionAlphabet.getOrElse(DefaultAlphabet))
+    if (tenant.titleCutsStayInSet) splitChars(d.partitionAlphabet.getOrElse(DefaultAlphabet)) else Seq.empty
 
   private val restMillis: Long =
     (number(shortName, d.restSeconds, "discovery.restSeconds", DefaultRestSeconds)(_.toDouble) * 1000).toLong
@@ -131,6 +135,7 @@ class PrimoIdDiscovery(
   private var requests = 0
 
   private def get(url: URL): String = {
+    beforeRequest()
     requests += 1
     readBody(url)
   }
@@ -226,7 +231,7 @@ class PrimoIdDiscovery(
     }
 
   private def measureCap(): Cap =
-    PrimoIdDiscovery.measureCap(shortName, tenant, configuredCap, restMillis, logger)
+    PrimoIdDiscovery.measureCap(shortName, tenant, configuredCap, restMillis, logger, beforeRequest)
 
   /** Reads everything under `slice`, slicing it further if it is too large.
     *
@@ -448,7 +453,7 @@ class PrimoIdDiscovery(
 
   /** The view's record count, for the corpus tripwire. */
   private def corpusTotal(): Option[Int] = {
-    val outcome = Try(parse(readBody(tenant.searchUrl(tenant.baseQuery, Seq.empty, 0, 1)))) match {
+    val outcome = Try(parse(get(tenant.searchUrl(tenant.baseQuery, Seq.empty, 0, 1)))) match {
       case Success(json) => totalOf(json)
       case Failure(e) =>
         logger.warn(s"$shortName: could not count the view (${messageOf(e)})")
@@ -518,6 +523,14 @@ case class PrimoTenant(
     baseFacets: Seq[String] = Seq.empty
 ) {
   import PrimoIdDiscovery.{FacetJoin, encode}
+
+  /** Whether a request whose `q` is a title clause still reads only this
+    * hub's records. The clause displaces the base query, so it does only if
+    * `baseFacets` restates that query, or the query was the whole view to
+    * begin with. Where it does not, nothing may be cut by title: the slices
+    * would hold records the hub does not publish to DPLA.
+    */
+  def titleCutsStayInSet: Boolean = baseFacets.nonEmpty || PrimoIdDiscovery.selectsWholeView(baseQuery)
 
   def searchUrl(q: String, facets: Seq[String], offset: Int, limit: Int, sort: Option[String] = None): URL = {
     val multiFacets =
@@ -680,6 +693,15 @@ object PrimoIdDiscovery {
     response.body()
   }
 
+  /** Whether a base query selects everything in the view, so that a request
+    * without it reads the same set: a bare wildcard search (`any,contains,**`).
+    */
+  def selectsWholeView(baseQuery: String): Boolean =
+    Option(baseQuery).getOrElse("").split(",", 3) match {
+      case Array(_, _, term) => term.trim.nonEmpty && term.trim.forall(_ == '*')
+      case _                 => false
+    }
+
   /** The `q` clause and facet filters that select a slice of a hub's set.
     *
     * A title prefix takes over `q`, which displaces the hub's base query, so
@@ -756,7 +778,8 @@ object PrimoIdDiscovery {
       tenant: PrimoTenant,
       configured: Option[Cap],
       restMillis: Long,
-      logger: Logger
+      logger: Logger,
+      beforeRequest: () => Unit = () => ()
   ): Cap = {
     // Only the tenant refusing the offset says the offset is too deep. A
     // timeout or a 5xx says nothing, and reading one as a refusal would
@@ -767,6 +790,7 @@ object PrimoIdDiscovery {
       var attempt = 0
       var last = ""
       while (answer.isEmpty && attempt < CapProbeAttempts) {
+        beforeRequest() // outside the Try: a refusal to send is not an answer about the offset
         Try(readBody(tenant.searchUrl(tenant.baseQuery, Seq.empty, offset, limit))) match {
           case Success(_) => answer = Some(true)
           case Failure(e) =>
@@ -1259,7 +1283,9 @@ case class DiscoveryResult(
   * others.)
   *
   * Kept per API key, since that is what tells one institution's requests from
-  * another's here.
+  * another's here. The figure is what the last response said, so requests
+  * already on their way when the reserve is reached still go: a harvest can
+  * pass its reserve by about one request per worker.
   */
 object PrimoQuota {
 
@@ -1270,7 +1296,10 @@ object PrimoQuota {
     */
   val SpentCode = "DAILY_THRESHOLD"
 
-  private val remaining = new java.util.concurrent.ConcurrentHashMap[String, java.lang.Long]()
+  /** What is left for a key, and the GMT day that was heard on. */
+  private case class Balance(day: LocalDate, left: Long)
+
+  private val remaining = new java.util.concurrent.ConcurrentHashMap[String, Balance]()
 
   private val KeyParam = """[?&]apikey=([^&]+)""".r
 
@@ -1283,17 +1312,28 @@ object PrimoQuota {
   /** Notes what a response said is left. A missing or unreadable header
     * changes nothing: the last figure heard stands.
     */
-  def record(url: URL, header: Option[String]): Unit =
+  def record(url: URL, header: Option[String]): Unit = record(url, header, LocalDate.now(ZoneOffset.UTC))
+
+  /** Within one GMT day the allowance only goes down, so the lowest figure
+    * heard that day stands: responses from concurrent requests arrive out of
+    * order, and a late one must not raise it again. The first response of a
+    * new day starts afresh.
+    */
+  def record(url: URL, header: Option[String], today: LocalDate): Unit =
     for {
       key <- keyOf(url)
       left <- header.flatMap(h => Try(h.trim.toLong).toOption)
-    } remaining.put(key, left)
+    } remaining.merge(
+      key,
+      Balance(today, left),
+      (held, heard) => if (held.day == heard.day && held.left <= heard.left) held else heard
+    )
 
   /** Requests left today for a key's institution, as last reported. `None`
     * until a response has said.
     */
   def remainingFor(apiKey: String): Option[Long] =
-    Option(remaining.get(apiKey)).map(_.longValue)
+    Option(remaining.get(apiKey)).map(_.left)
 
   /** True once the institution has no more than `reserve` requests left. */
   def reserveReached(apiKey: String, reserve: Long): Boolean =

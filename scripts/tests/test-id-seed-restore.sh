@@ -52,6 +52,9 @@ case "$2" in
     ;;
   sync)
     [ "${AWS_FAIL_SYNC:-0}" = 1 ] && { echo "transfer failed" >&2; exit 1; }
+    # AWS_FAIL_NOT_FOUND=1 fails only the download of the not-found list
+    case "$3 $*" in s3://*" --exclude * --include _NOT_FOUND.tsv --only-show-errors")
+      [ "${AWS_FAIL_NOT_FOUND:-0}" = 1 ] && { echo "transfer failed" >&2; exit 1; } ;; esac
     case " $* " in *" --delete "*) echo "fake aws: --delete is not allowed here" >&2; exit 2 ;; esac
     case " $* " in *" --include _LAST_COMPLETE_RUN "*) ;; *)
       [ "${AWS_FAIL_SYNC_IDS:-0}" = 1 ] && { echo "transfer failed" >&2; exit 1; } ;; esac
@@ -158,6 +161,47 @@ call AWS_FAIL_SYNC_IDS=1 -- upload_discovery_ids getty && fail "ids that do not 
 [ -f "$S3/getty/discovery/$MARKER" ] && fail "the marker is not sent ahead of its ids" || pass "the marker is not sent ahead of its ids"
 reset
 call -- upload_discovery_ids mississippi && pass "a hub with no discovery directory is not an error" || fail "a hub with no discovery directory is not an error"
+
+echo "--- 3c. the not-found list is merged, never copied over"
+LIST="_NOT_FOUND.tsv"; UNMERGED="_NOT_FOUND.unmerged"
+reset
+mkdir -p "$S3/getty/discovery" "$TMP/data/getty/discovery"
+printf 'A\t1\t2026-09-01\nC\t2\t2026-07-01\n' > "$S3/getty/discovery/$LIST"
+printf 'A\t3\t2026-09-01\nB\t1\t2026-12-01\n' > "$TMP/data/getty/discovery/$LIST"
+call -- restore_discovery_ids getty && pass "restore succeeds with a list on both sides" || fail "restore succeeds with a list on both sides"
+[ "$(sort "$TMP/data/getty/discovery/$LIST" | tr '\t\n' ' |')" = "A 3 2026-09-01|B 1 2026-12-01|C 2 2026-07-01|" ] \
+  && pass "the box keeps its own entries and gains the ids only S3 lists" || fail "the box keeps its own entries and gains the ids only S3 lists"
+[ -f "$TMP/data/getty/discovery/$UNMERGED" ] && fail "no unmerged marker after a merge" || pass "no unmerged marker after a merge"
+reset
+mkdir -p "$S3/getty/discovery"; printf 'A\t1\t2026-09-01\n' > "$S3/getty/discovery/$LIST"
+call -- restore_discovery_ids getty && pass "restore brings the list to a box that has none" || fail "restore brings the list to a box that has none"
+[ "$(cat "$TMP/data/getty/discovery/$LIST")" = "$(printf 'A\t1\t2026-09-01')" ] && pass "a box with no list gets S3's" || fail "a box with no list gets S3's"
+reset
+mkdir -p "$TMP/data/getty/discovery"; printf 'B\t1\t2026-12-01\n' > "$TMP/data/getty/discovery/$LIST"
+call -- restore_discovery_ids getty && pass "no list in S3 is not an error" || fail "no list in S3 is not an error"
+[ "$(cat "$TMP/data/getty/discovery/$LIST")" = "$(printf 'B\t1\t2026-12-01')" ] && pass "the box's list is left alone when S3 has none" || fail "the box's list is left alone when S3 has none"
+reset
+mkdir -p "$S3/getty/discovery" "$TMP/data/getty/discovery"
+printf 'A\t1\t2026-09-01\n' > "$S3/getty/discovery/$LIST"; printf 'B\t1\t2026-12-01\n' > "$TMP/data/getty/discovery/$LIST"
+call AWS_FAIL_SYNC=1 -- restore_discovery_ids getty && fail "a restore that cannot read S3 fails" || pass "a restore that cannot read S3 fails"
+[ -f "$TMP/data/getty/discovery/$UNMERGED" ] && pass "a restore that failed before the merge leaves the unmerged marker" || fail "a restore that failed before the merge leaves the unmerged marker"
+rm -f "$TMP/data/getty/discovery/$UNMERGED"
+call AWS_FAIL_SYNC=1 -- merge_not_found_list getty && fail "a merge that cannot read S3 fails" || pass "a merge that cannot read S3 fails"
+[ -f "$TMP/data/getty/discovery/$UNMERGED" ] && pass "a failed merge leaves the unmerged marker" || fail "a failed merge leaves the unmerged marker"
+[ "$(cat "$TMP/data/getty/discovery/$LIST")" = "$(printf 'B\t1\t2026-12-01')" ] && pass "a failed merge leaves the box's list as it was" || fail "a failed merge leaves the box's list as it was"
+# The harvest then runs on the box's list alone and rewrites it. Uploading
+# that as it stands would erase A from S3, the only place it is held.
+call -- upload_discovery_ids getty && pass "the next upload merges first and succeeds" || fail "the next upload merges first and succeeds"
+[ "$(sort "$S3/getty/discovery/$LIST" | cut -f1 | tr '\n' ' ')" = "A B " ] && pass "S3's list keeps the id only it held" || fail "S3's list keeps the id only it held"
+[ -f "$TMP/data/getty/discovery/$UNMERGED" ] && fail "the marker is cleared once merged" || pass "the marker is cleared once merged"
+[ -f "$S3/getty/discovery/$UNMERGED" ] && fail "the marker is never uploaded" || pass "the marker is never uploaded"
+reset
+mkdir -p "$S3/getty/discovery" "$TMP/data/getty/discovery"
+printf 'A\t1\t2026-09-01\n' > "$S3/getty/discovery/$LIST"; printf 'B\t1\t2026-12-01\n' > "$TMP/data/getty/discovery/$LIST"
+: > "$TMP/data/getty/discovery/$UNMERGED"; printf 'X\n' > "$TMP/data/getty/discovery/20261207_090000.ids"
+call AWS_FAIL_NOT_FOUND=1 -- upload_discovery_ids getty && fail "an upload that cannot merge the list reports failure" || pass "an upload that cannot merge the list reports failure"
+[ "$(cut -f1 "$S3/getty/discovery/$LIST")" = "A" ] && pass "an unmerged list does not replace S3's" || fail "an unmerged list does not replace S3's"
+[ -f "$S3/getty/discovery/20261207_090000.ids" ] && pass "the id files are still uploaded" || fail "the id files are still uploaded"
 
 echo "--- 4. restore_seed_harvest"
 reset; s3_harvest "$OLD"; s3_harvest "$NEW"
