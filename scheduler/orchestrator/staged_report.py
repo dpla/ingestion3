@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Optional
 
 from .config import CANONICAL_TO_LEGACY_HUB_KEY, hub_aliases_enabled
-from .notifications import _post_webhook, post_slack_mirror
+from .notifications import _post_webhook, post_mirrors
 
 
 def _dir_to_date(dir_name: str) -> Optional[str]:
@@ -121,12 +121,16 @@ def format_report(staged: list[dict], month: int, year: int) -> str:
 
 
 def post_to_slack(text: str, webhook: Optional[str] = None):
-    """Post text to Slack via webhook, then a copy to the mirror, if configured.
+    """Post text to Slack via webhook, then copies to the mirrors, if configured.
 
-    Returns whether the primary post succeeded; the mirror never changes that.
+    Returns whether the primary post succeeded; the mirrors never change that.
     """
     ok = _post_to_primary(text, webhook)
-    post_slack_mirror({"text": text}, os.environ.get("SLACK_MIRROR_WEBHOOK"))
+    post_mirrors(
+        {"text": text},
+        os.environ.get("SLACK_MIRROR_WEBHOOK"),
+        os.environ.get("TEAMS_MIRROR_WEBHOOK"),
+    )
     return ok
 
 

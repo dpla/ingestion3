@@ -731,6 +731,14 @@ STUB
         "rm -f '$stubdir/log'; env PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' SLACK_MIRROR_WEBHOOK=https://hooks.example/mirror \
          bash -c 'source \"$common_sh\" && slack_mirror \"<!here> <@U0ABC123> <!subteam^S0GRP123> <!subteam^S0GRP456|@ops> done <https://example.org|link>\"' && grep -q ': \\\"done <https://example.org|link>\\\"' '$stubdir/log' && ! grep -q -e '!here' -e 'U0ABC123' -e subteam '$stubdir/log'"
 
+    run_test "slack_notify also posts a converted card to TEAMS_MIRROR_WEBHOOK" \
+        "rm -f '$stubdir/log'; env -u SLACK_BOT_TOKEN -u SLACK_TOKEN -u SLACK_MIRROR_WEBHOOK PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' TEAMS_MIRROR_WEBHOOK=https://teams.example/hook \
+         bash -c 'source \"$common_sh\" && slack_notify \":x: *failed* for \\\`hub\\\`\"' && grep -q '^https://teams.example/hook\$' '$stubdir/log' && grep -q 'AdaptiveCard' '$stubdir/log' && grep -q '\*\*failed\*\* for hub' '$stubdir/log'"
+
+    run_test "slack_notify does not call Teams when TEAMS_MIRROR_WEBHOOK is unset" \
+        "rm -f '$stubdir/log'; env -u TEAMS_MIRROR_WEBHOOK PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' SLACK_BOT_TOKEN=xoxb-test \
+         bash -c 'source \"$common_sh\" && slack_notify hello' && ! grep -q 'AdaptiveCard' '$stubdir/log'"
+
     rm -rf "$stubdir"
 }
 

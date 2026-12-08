@@ -44,6 +44,22 @@ env:
   # payload. Mentions are stripped: inputs such as the hub name are free text,
   # and <!here> or a user ID must never ping people in the mirror workspace.
   SLACK_MIRROR_JQ: '{text: (.text | gsub("<(@|!(?!date\\^))[^>]*>\\s?"; ""))}'
+  # jq filter that turns SLACK_MIRROR_JQ's output into a Microsoft Teams webhook
+  # payload (an Adaptive Card). Teams does not read Slack's markup, so it
+  # rewrites links, bold, backticks and the emoji these workflows use. It is a
+  # copy, in jq, of scheduler/orchestrator/teams.py, which these steps cannot
+  # call because the failure notifications must work without a checkout.
+  # scheduler/orchestrator/tests/test_teams.py checks the two agree.
+  TEAMS_MIRROR_JQ: >-
+    .text
+    | gsub("<(?<u>https?://[^|>\\s]+)\\|(?<l>[^>]+)>"; "[\(.l)](\(.u))")
+    | gsub("(?<![*\\w])\\*(?<b>[^*\\n]+?)\\*(?![*\\w])"; "**\(.b)**")
+    | gsub("`"; "")
+    | gsub(":rocket:"; "🚀") | gsub(":white_check_mark:"; "✅")
+    | gsub(":x:"; "❌") | gsub(":octagonal_sign:"; "🛑")
+    | {type: "message", attachments: [{contentType: "application/vnd.microsoft.card.adaptive",
+       content: {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", type: "AdaptiveCard",
+       version: "1.4", msteams: {width: "Full"}, body: [{type: "TextBlock", wrap: true, text: .}]}}]}
 
 jobs:
   batch:
@@ -76,6 +92,7 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL }}
           SLACK_MIRROR_WEBHOOK: ${{ secrets.SLACK_MIRROR_WEBHOOK }}
+          TEAMS_MIRROR_WEBHOOK: ${{ secrets.TEAMS_MIRROR_WEBHOOK }}
           ACTOR: ${{ github.actor }}
         run: |
           PAYLOAD=$(jq -n --arg actor "$ACTOR" \
@@ -95,6 +112,12 @@ jobs:
               -H 'Content-Type: application/json' \
               -d "$(echo "$PAYLOAD" | jq -c "$SLACK_MIRROR_JQ")" > /dev/null || echo "::warning::Slack mirror post failed"
           fi
+          # And to a Microsoft Teams channel when configured (best-effort).
+          if [[ -n "${TEAMS_MIRROR_WEBHOOK:-}" ]]; then
+            curl -sf --connect-timeout 5 --max-time 10 -X POST "$TEAMS_MIRROR_WEBHOOK" \
+              -H 'Content-Type: application/json' \
+              -d "$(echo "$PAYLOAD" | jq -c "$SLACK_MIRROR_JQ | $TEAMS_MIRROR_JQ")" > /dev/null || echo "::warning::Teams mirror post failed"
+          fi
 
       # Starts the EC2 if stopped, waits for SSM Online, resets both repos,
       # and rebuilds the fat JAR if stale.
@@ -112,6 +135,7 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL }}
           SLACK_MIRROR_WEBHOOK: ${{ secrets.SLACK_MIRROR_WEBHOOK }}
+          TEAMS_MIRROR_WEBHOOK: ${{ secrets.TEAMS_MIRROR_WEBHOOK }}
           ACTOR: ${{ github.actor }}
         run: |
           PAYLOAD=$(jq -n --arg actor "$ACTOR" \
@@ -129,6 +153,12 @@ jobs:
             curl -sf --connect-timeout 5 --max-time 10 -X POST "$SLACK_MIRROR_WEBHOOK" \
               -H 'Content-Type: application/json' \
               -d "$(echo "$PAYLOAD" | jq -c "$SLACK_MIRROR_JQ")" > /dev/null || echo "::warning::Slack mirror post failed"
+          fi
+          # And to a Microsoft Teams channel when configured (best-effort).
+          if [[ -n "${TEAMS_MIRROR_WEBHOOK:-}" ]]; then
+            curl -sf --connect-timeout 5 --max-time 10 -X POST "$TEAMS_MIRROR_WEBHOOK" \
+              -H 'Content-Type: application/json' \
+              -d "$(echo "$PAYLOAD" | jq -c "$SLACK_MIRROR_JQ | $TEAMS_MIRROR_JQ")" > /dev/null || echo "::warning::Teams mirror post failed"
           fi
 
       # Reads i3.conf from EC2, skips hubs already ingested this month,
@@ -166,6 +196,7 @@ jobs:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_CHANNEL: ${{ secrets.SLACK_CHANNEL }}
           SLACK_MIRROR_WEBHOOK: ${{ secrets.SLACK_MIRROR_WEBHOOK }}
+          TEAMS_MIRROR_WEBHOOK: ${{ secrets.TEAMS_MIRROR_WEBHOOK }}
           ACTOR: ${{ github.actor }}
         run: |
           PAYLOAD=$(jq -n --arg actor "$ACTOR" \
@@ -184,4 +215,10 @@ jobs:
             curl -sf --connect-timeout 5 --max-time 10 -X POST "$SLACK_MIRROR_WEBHOOK" \
               -H 'Content-Type: application/json' \
               -d "$(echo "$PAYLOAD" | jq -c "$SLACK_MIRROR_JQ")" > /dev/null || echo "::warning::Slack mirror post failed"
+          fi
+          # And to a Microsoft Teams channel when configured (best-effort).
+          if [[ -n "${TEAMS_MIRROR_WEBHOOK:-}" ]]; then
+            curl -sf --connect-timeout 5 --max-time 10 -X POST "$TEAMS_MIRROR_WEBHOOK" \
+              -H 'Content-Type: application/json' \
+              -d "$(echo "$PAYLOAD" | jq -c "$SLACK_MIRROR_JQ | $TEAMS_MIRROR_JQ")" > /dev/null || echo "::warning::Teams mirror post failed"
           fi
