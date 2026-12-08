@@ -804,7 +804,7 @@ object PrimoIdDiscovery {
           case Success(_) => answer = Some(true)
           case Failure(e) =>
             last = messageOf(e)
-            if (statusOf(last).exists(RefusalStatuses)) answer = Some(false)
+            if (isRefusal(last)) answer = Some(false)
         }
         attempt += 1
         Thread.sleep(restMillis * (if (answer.isEmpty) attempt * 5L else 1L))
@@ -844,6 +844,8 @@ object PrimoIdDiscovery {
     * 401 on the guest tier, 400 from some tenants.
     */
   val RefusalStatuses: Set[Int] = Set(400, 401, 403)
+
+  def isRefusal(message: String): Boolean = statusOf(message).exists(RefusalStatuses)
 
   private val ReportedStatus = """(?m)^Code: (\d{3})\b""".r
 

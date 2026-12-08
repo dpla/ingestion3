@@ -244,17 +244,19 @@ class PrimoSlicePass(
       read(prefix, facets, total, here)
       return
     }
+    // Every candidate with its count, zero included: see the second asking below.
     def counted(candidates: Seq[String]): Seq[(String, Int)] = candidates.flatMap { p =>
       val (q, f) = target(p, facets)
       count(q, f) match {
-        case Some(n) => Option.when(n > 0)(p -> n)
+        case Some(n) => Some(p -> n)
         case None =>
           shortfalls.add(s"${name(what, p)} could not be counted")
           None
       }
     }
-    val next = counted(alphabet.map(prefix + _))
-    val covered = next.map(_._2).sum
+    def sum(counts: Seq[(String, Int)]): Int = counts.map(_._2).sum
+    val (next, nextEmpty) = counted(alphabet.map(prefix + _)).partition(_._2 > 0)
+    val covered = sum(next)
 
     // A real prefix cannot match more than what it is a prefix of. Where one
     // matches far more, `begins_with` means something else on this tenant,
@@ -284,11 +286,26 @@ class PrimoSlicePass(
 
     if (covered < total) {
       // Titles that go on with a space are cut on the character after it.
-      val spaced =
-        if (prefix.isEmpty || prefix.endsWith(" ")) Seq.empty
-        else counted(alphabet.map(c => s"$prefix $c"))
+      val (spaced, spacedEmpty) =
+        (if (prefix.isEmpty || prefix.endsWith(" ")) Seq.empty
+         else counted(alphabet.map(c => s"$prefix $c"))).partition(_._2 > 0)
       dispatch(spaced)
-      val rest = total - covered - spaced.map(_._2).sum
+      val short = total - covered - sum(spaced)
+      // A count of zero is not always the truth: a busy tenant has answered
+      // zero for a prefix that held hundreds of records (BYU, December 2026).
+      // So before the remainder is put down to titles no next character
+      // reaches, every prefix that counted zero is asked once more. It costs
+      // a request each, and only where the parts already fall short.
+      val late =
+        if (short <= 0) Seq.empty
+        else counted((nextEmpty ++ spacedEmpty).map(_._1)).filter(_._2 > 0)
+      if (late.nonEmpty)
+        logger.warn(
+          s"$label: under $here, ${late.size} prefix(es) counted zero and then ${sum(late)} row(s) when asked " +
+            s"again (${late.take(5).map(_._1).mkString("'", "', '", "'")}); read on the second count"
+        )
+      dispatch(late)
+      val rest = short - sum(late)
       if (rest > 0) submit(read(prefix, facets, total, here, residue = Some(rest)))
     }
   }

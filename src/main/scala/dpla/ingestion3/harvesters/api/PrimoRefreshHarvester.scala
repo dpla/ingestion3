@@ -621,14 +621,16 @@ class PrimoRefreshHarvester(
     answer
   }
 
-  /** One request of the slicing pass. A 403 is not retried: it is the route
-    * or an offset past the tenant's cap, and neither changes on a second
-    * asking.
+  /** One request of the slicing pass. A refusal is not retried: it is the
+    * route or an offset past the tenant's cap, which tenants answer with 400,
+    * 401 or 403, and neither changes on a second asking.
     */
   private def sliceSearch(query: SliceQuery): Try[JValue] =
     retried[Try[JValue]] {
-      case Failure(e) => !isForbidden(messageOf(e))
-      case _          => false
+      case Failure(e) =>
+        val message = messageOf(e)
+        !isForbidden(message) && !PrimoIdDiscovery.isRefusal(message)
+      case _ => false
     }(searchOnce(tenant.searchUrl(query.q, query.facets, query.offset, query.limit, query.sort)))
 
   /** Stops the harvest while the institution still has requests left today.

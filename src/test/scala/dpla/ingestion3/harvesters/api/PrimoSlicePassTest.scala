@@ -276,6 +276,35 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     result.shortfalls.mkString should include("could not be counted")
   }
 
+  it should "ask again for a prefix that counted zero when the parts fall short" in {
+    val records = (1 to 300).map(i => Rec(f"z$i%04d", s"${words(i % 10)} ${words((i / 10) % 10)} $i", Some(1970)))
+    // A tenant that answers zero the first time each "r..." prefix is counted.
+    val flaky = new Tenant(records, cap) {
+      private val counted = ConcurrentHashMap.newKeySet[String]()
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit == 1 && query.q.startsWith("title,begins_with,r") && counted.add(query.q))
+          Success(parse("""{"info":{"total":0},"docs":[]}"""))
+        else super.search(query)
+    }
+    val (read, result, _) = run(records, tenant = Some(flaky))
+    read shouldBe ids(records)
+    result.shortfalls shouldBe Seq.empty
+  }
+
+  it should "not ask again where the parts add up" in {
+    val records = (1 to 300).map(i => Rec(f"y$i%04d", s"${words(i % 10)} ${words((i / 10) % 10)} $i", Some(1970)))
+    val counts = new ConcurrentHashMap[String, Integer]()
+    val counting = new Tenant(records, cap) {
+      override def search(query: SliceQuery): Try[JValue] = {
+        if (query.limit == 1) counts.merge(query.q + query.facets.mkString("|"), 1, (a: Integer, b: Integer) => a + b)
+        super.search(query)
+      }
+    }
+    val (read, _, _) = run(records, tenant = Some(counting))
+    read shouldBe ids(records)
+    counts.values.asScala.map(_.toInt).max shouldBe 1
+  }
+
   it should "stop outright when a request throws" in {
     val records = (1 to 400).map(i => Rec(f"q$i%04d", s"${words(i % 10)} ${words((i / 10) % 10)} $i", Some(1900 + i % 3)))
     val inner = new Tenant(records, cap)
