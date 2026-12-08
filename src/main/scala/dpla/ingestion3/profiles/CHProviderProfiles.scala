@@ -66,8 +66,9 @@ class FlProfile extends JsonProfile {
 
 /** J. Paul Getty Trust.
   *
-  * Harvested by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]], which
-  * looks up known record ids one at a time. Paging by offset cannot work here:
+  * Harvested by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]]. Its
+  * set cannot be sliced, so every known record id is looked up, one at a time.
+  * Paging by offset cannot work here:
   * one query reaches at most ~2,999 of Getty's ~101,400 records, and Ex Libris
   * has said that cap will not be lifted.
   */

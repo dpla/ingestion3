@@ -142,37 +142,58 @@ for Getty, 500 for Mississippi — so an offset-paging harvest silently returns 
 first page or three **and reports success**. That is how a 98% Getty shortfall
 reached production in February 2026.
 
-Both hubs are therefore harvested by `PrimoRefreshHarvester`, which looks up
-every known record id directly. Nothing special to run — `./scripts/ingest.sh
-<hub>` handles it. A hub needs only its view and base query in `i3.conf`; how to
-look a record up, how deep a query may page and how to slice an oversized result
-are worked out against the tenant on each run. The detail is in
-[scripts/SCRIPTS.md](../../scripts/SCRIPTS.md) under "Primo hubs".
+Both hubs are therefore harvested by `PrimoRefreshHarvester`, in three steps:
+it **slices** the hub's set into pieces one query can page and reads them, it
+**looks up** by id every record it already knows that slicing did not return,
+and it **compares** the count with the hub's published total. Nothing special
+to run — `./scripts/ingest.sh <hub>` handles it. A hub needs only its view and
+base query in `i3.conf` (plus `harvest.discovery.partitionBaseFacets` when that
+query narrows the view: see the settings table in
+[scripts/SCRIPTS.md](../../scripts/SCRIPTS.md)); how to look a record up, how deep a query may page and
+whether the set can be sliced at all are worked out against the tenant on each
+run. Getty's cannot be sliced, so it is harvested by lookups alone. The detail
+is in [scripts/SCRIPTS.md](../../scripts/SCRIPTS.md) under "Primo hubs".
 
 Things to know:
 
 - **The seed is automatic.** It is the newest completed harvest under
-  `$DPLA_DATA/<hub>/harvest/` plus every id banked by discovery under
-  `$DPLA_DATA/<hub>/discovery/`. Each ingest's output seeds the next one.
+  `$DPLA_DATA/<hub>/harvest/` plus every id banked under
+  `$DPLA_DATA/<hub>/discovery/`, by discovery and by slicing. Each ingest's
+  output seeds the next one.
+- **An id that is not found is asked for again.** It goes on
+  `<hub>/discovery/_NOT_FOUND.tsv` and is looked up by each later harvest until
+  it is found. Nothing is retired automatically.
 
-  **A hub's first run on this path must be given `<hub>.harvest.seed`
-  explicitly** — a harvest activity directory, or a newline-delimited id file
-  ending `.txt` or `.ids`. Remove it once a harvest has completed.
-- **New records come from discovery.** `scripts/discover.sh` asks the tenant's
-  `newrecords` facet for the last 90 days of additions and banks the ids. It runs
-  weekly from GitHub Actions for hubs with `harvest.discovery.enabled = true`,
-  and every harvest runs it once before looking anything up.
+  **A hub whose set cannot be sliced (Getty) must be given
+  `<hub>.harvest.seed` explicitly for its first run** — a harvest activity
+  directory, or a newline-delimited id file ending `.txt` or `.ids`. Remove it
+  once a harvest has completed. A hub that can be sliced needs none.
+- **New records come from slicing where the hub can be sliced, and from
+  discovery everywhere.** `scripts/discover.sh` asks the tenant's `newrecords`
+  facet for the last 90 days of additions and banks the ids. It runs weekly
+  from GitHub Actions for hubs with `harvest.discovery.enabled = true`, and
+  every harvest runs it once before looking anything up.
 - **The record count is checked against the hub's published total.** The
   harvester reads `info.total` for `harvest.query` at the end of the run. Up to
   the tolerance short — 0.5% unless `harvest.lookup.maxShortfall` sets another —
   logs a `<HUB> TALLY GAP` warning; more than that fails the harvest.
   `<HUB> TALLY NOT VERIFIED` means the total could not be read and the count was
   not compared.
+- **Requests are rationed.** Ex Libris gives each hub's institution a daily
+  allowance shared with the library's own systems (Mississippi 200,000, MWDL
+  520,000, Getty 1,000,000; resets at midnight GMT). The harvester stops with a
+  quota error while `harvest.quota.reserve` (default 20,000) requests are left.
+  Re-run after midnight GMT.
+- **`SLICING INCOMPLETE` is a warning, not a failure.** Some slices could not be
+  read in full; the lookups cover every id already held.
 - **A `DISCOVERY GAP`, `DISCOVERY INCOMPLETE` or `DISCOVERY FAILED` warning means
   the harvest is not complete**, even though it did not fail.
-- **This is a workaround.** `newrecords` only sees records that are new to Primo,
-  so a record that already existed and was later added to what the hub publishes
-  to DPLA is never discovered; the tally check is the only thing that notices.
+- **This is a workaround.** On a hub that cannot be sliced, `newrecords` only
+  sees records that are new to Primo, so a record that already existed and was
+  later added to what the hub publishes to DPLA is never discovered; the tally
+  check is the only thing that notices. On a hub that merges duplicate-looking
+  records, the merged ones are hidden from search and from the published
+  total, and are found only when a record that was read names them.
   A gap above the tolerance fails the harvest, a smaller one is only a
   `TALLY GAP` warning, and neither happens if the total could not be read. It
   limits drift; it does not prevent it or guarantee completeness. Ex Libris has said

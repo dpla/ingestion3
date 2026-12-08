@@ -2,7 +2,7 @@ package dpla.ingestion3.utils
 
 import java.net.URL
 import org.apache.logging.log4j.LogManager
-import java.net.http.{HttpClient, HttpRequest}
+import java.net.http.{HttpClient, HttpRequest, HttpResponse}
 import java.net.http.HttpClient.Redirect
 import java.net.http.HttpResponse.BodyHandlers
 import java.time.Duration
@@ -66,10 +66,15 @@ object HttpUtils {
     * @return
     *   Body of the response or error message
     */
-  def execute(request: HttpRequest): String = {
+  def execute(request: HttpRequest): String = executeForResponse(request).body()
+
+  /** As [[execute]], for a caller that needs the response's headers as well
+    * as its body. Anything but a 200 throws, exactly as there.
+    */
+  def executeForResponse(request: HttpRequest): HttpResponse[String] = {
     val response = httpClient.send(request, BodyHandlers.ofString())
     if (response.statusCode() == 200) {
-      response.body()
+      response
     } else {
       val msg = s"Unsuccessful request: ${request.uri().toString}\n" +
         s"Code: ${response.statusCode()}\n" +

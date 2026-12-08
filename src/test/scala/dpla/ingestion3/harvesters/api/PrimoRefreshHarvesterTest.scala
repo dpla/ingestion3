@@ -495,4 +495,240 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
   "the tally tolerance" should "be tight enough to mean something" in {
     assert(DefaultMaxShortfall > 0.0 && DefaultMaxShortfall <= 0.01)
   }
+
+  // -- slicing first ---------------------------------------------------------
+
+  private def withHarvest(change: Harvest => Harvest): i3Conf = {
+    val base = confOf()
+    base.copy(harvest = change(base.harvest))
+  }
+
+  "settingsFrom" should "slice unless a hub switches it off" in {
+    assert(settingsFrom("mississippi", confOf()).slice)
+    assert(!settingsFrom("mississippi", withHarvest(_.copy(sliceEnabled = Some("false")))).slice)
+    // A typo must not switch slicing off silently.
+    assert(settingsFrom("mississippi", withHarvest(_.copy(sliceEnabled = Some("flase")))).slice)
+  }
+
+  it should "leave a reserve of the institution's allowance by default, and let a hub set it" in {
+    assert(settingsFrom("mississippi", confOf()).quotaReserve == DefaultQuotaReserve)
+    assert(settingsFrom("mississippi", withHarvest(_.copy(quotaReserve = Some("5000")))).quotaReserve == 5000L)
+    assertThrows[RuntimeException](settingsFrom("x", withHarvest(_.copy(quotaReserve = Some("-1")))))
+    assertThrows[RuntimeException](settingsFrom("x", withHarvest(_.copy(quotaReserve = Some("lots")))))
+  }
+
+  "the default worker count" should "stay inside what Ex Libris allows an institution" in {
+    // 1,500 requests a minute is 25 a second; each worker rests after a request.
+    assert(DefaultWorkers / DefaultRestSeconds <= 25.0)
+  }
+
+  "lookupQueue" should "leave out every record slicing already wrote" in {
+    val written = java.util.concurrent.ConcurrentHashMap.newKeySet[String]()
+    written.add("alma2")
+    assert(lookupQueue(Seq("alma1", "alma2", "alma3", "alma1"), written) == Seq("alma1", "alma3"))
+  }
+
+  "dedupMembersOf" should "name the records merged with one, under full record ids" in {
+    val merged = parse(
+      """{"pnx":{"control":{"recordid":["alma9942864515302001"]},
+        |"display":{"dedupmemberids":["9942864182002001","9942862739302001"]}}}""".stripMargin
+    )
+    assert(dedupMembersOf(merged) == Seq("alma9942864182002001", "alma9942862739302001"))
+  }
+
+  it should "return nothing for a record that is not merged" in {
+    assert(dedupMembersOf(parse("""{"pnx":{"control":{"recordid":["alma1"]},"display":{"title":["x"]}}}""")).isEmpty)
+  }
+
+  it should "not take a record's own fields for the merged list" in {
+    // Only pnx.display.dedupmemberids names merged records.
+    val doc = parse("""{"dedupmemberids":["99"],"pnx":{"control":{"recordid":["alma1"]},"search":{"dedupmemberids":["98"]}}}""")
+    assert(dedupMembersOf(doc).isEmpty)
+  }
+
+  it should "split a value that lists several, and leave a full id alone" in {
+    val merged = parse(
+      """{"pnx":{"control":{"recordid":["alma10"]},"display":{"dedupmemberids":["11 12;13","alma14"]}}}"""
+    )
+    assert(dedupMembersOf(merged) == Seq("alma11", "alma12", "alma13", "alma14"))
+  }
+
+  "PrimoQuota" should "remember what the last response said is left, per key" in {
+    val url = new java.net.URL("https://api.example/primo/v1/search?q=x&apikey=quota-test-key&limit=1")
+    assert(PrimoQuota.keyOf(url).contains("quota-test-key"))
+    PrimoQuota.record(url, Some("288283"))
+    assert(PrimoQuota.remainingFor("quota-test-key").contains(288283L))
+    assert(!PrimoQuota.reserveReached("quota-test-key", 20000))
+    PrimoQuota.record(url, Some("19999"))
+    assert(PrimoQuota.reserveReached("quota-test-key", 20000))
+    // A response without the header, or with rubbish in it, changes nothing.
+    PrimoQuota.record(url, None)
+    PrimoQuota.record(url, Some("n/a"))
+    assert(PrimoQuota.remainingFor("quota-test-key").contains(19999L))
+  }
+
+  it should "know a key by what it is, however the URL had to spell it" in {
+    val tenant = mississippi.copy(apiKey = "key+with/odd=chars")
+    PrimoQuota.record(tenant.searchUrl("any,contains,**", Seq.empty, 0, 1), Some("42"))
+    assert(PrimoQuota.remainingFor("key+with/odd=chars").contains(42L))
+  }
+
+  it should "not stop a harvest before any response has said what is left" in {
+    assert(!PrimoQuota.reserveReached("a-key-never-seen", 20000))
+  }
+
+  "statusOf" should "read the status a failed request reported, and nothing else" in {
+    assert(PrimoIdDiscovery.statusOf("Unsuccessful request: https://x/?q=Code: 403\nCode: 401\nMessage: Restricted offset").contains(401))
+    assert(PrimoIdDiscovery.statusOf("java.net.http.HttpTimeoutException: request timed out").isEmpty)
+    assert(PrimoIdDiscovery.statusOf(null).isEmpty)
+    // What an offset past the cap is refused with, on the tenants seen so far.
+    assert(Set(400, 401, 403).subsetOf(PrimoIdDiscovery.RefusalStatuses))
+    assert(!PrimoIdDiscovery.RefusalStatuses(429) && !PrimoIdDiscovery.RefusalStatuses(500))
+  }
+
+  "isRemote" should "know a URI from a directory on this machine" in {
+    assert(PrimoIdDiscovery.isRemote("s3a://bucket/data"))
+    assert(!PrimoIdDiscovery.isRemote("/home/ec2-user/data"))
+    assert(!PrimoIdDiscovery.isRemote("data"))
+  }
+
+  "listingCount" should "count a record that is not merged as itself" in {
+    assert(listingCount(Seq("alma5" -> Seq.empty, "alma6" -> Seq.empty)) == 2)
+  }
+
+  it should "count a merged group once when each record names the others" in {
+    val group = Seq("alma7", "alma3", "alma9")
+    assert(listingCount(group.map(id => id -> group.filterNot(_ == id))) == 1)
+  }
+
+  it should "count a group once when only the listed record names the rest" in {
+    // Search listed alma1, which names alma2. alma2, looked up by id, names nobody.
+    assert(listingCount(Seq("alma1" -> Seq("alma2"), "alma2" -> Seq.empty)) == 1)
+    assert(listingCount(Seq("alma2" -> Seq.empty, "alma1" -> Seq("alma2"), "alma8" -> Seq.empty)) == 2)
+  }
+
+  it should "join records that share a member neither of them is" in {
+    assert(listingCount(Seq("alma1" -> Seq("alma3"), "alma2" -> Seq("alma3"))) == 1)
+  }
+
+  it should "not count a named record that was never read" in {
+    assert(listingCount(Seq("alma1" -> Seq("alma2", "alma3"))) == 1)
+  }
+
+  "selectsWholeView" should "know a bare wildcard search from a query that narrows the view" in {
+    assert(PrimoIdDiscovery.selectsWholeView("any,contains,**"))
+    assert(PrimoIdDiscovery.selectsWholeView("any,contains,*"))
+    assert(!PrimoIdDiscovery.selectsWholeView("facet_local5,exact,DPLA"))
+    assert(!PrimoIdDiscovery.selectsWholeView("any,contains,http"))
+    assert(!PrimoIdDiscovery.selectsWholeView("any,contains,"))
+    assert(!PrimoIdDiscovery.selectsWholeView(null))
+  }
+
+  "titleCutsStayInSet" should "hold where the base query is restated or was the whole view" in {
+    assert(getty.titleCutsStayInSet) // narrowed, and restated as a facet
+    assert(mississippi.titleCutsStayInSet) // the whole view
+    assert(!getty.copy(baseFacets = Seq.empty).titleCutsStayInSet) // narrowed, not restated
+  }
+
+  "PrimoQuota" should "not let a late response raise the balance within a day" in {
+    val url = new java.net.URL("https://api.example/primo/v1/search?q=x&apikey=quota-order-key")
+    val day = java.time.LocalDate.of(2026, 12, 7)
+    PrimoQuota.record(url, Some("20010"), day)
+    PrimoQuota.record(url, Some("19990"), day)
+    PrimoQuota.record(url, Some("20005"), day) // sent earlier, answered later
+    assert(PrimoQuota.remainingFor("quota-order-key", day).contains(19990L))
+    // Midnight GMT: the allowance is new, and yesterday's figure says nothing.
+    assert(PrimoQuota.remainingFor("quota-order-key", day.plusDays(1)).isEmpty)
+    PrimoQuota.record(url, Some("519998"), day.plusDays(1))
+    assert(PrimoQuota.remainingFor("quota-order-key", day.plusDays(1)).contains(519998L))
+  }
+
+  "searchUrl" should "carry a sort order only when one is asked for" in {
+    assert(!mississippi.searchUrl("any,contains,**", Seq.empty, 0, 10).toString.contains("sort="))
+    assert(mississippi.searchUrl("any,contains,**", Seq.empty, 0, 10, Some("title")).toString.contains("sort=title"))
+  }
+
+  // -- not found is not forgotten -------------------------------------------
+
+  "nextMissing" should "start counting an id the first time it is not found" in {
+    val next = nextMissing(Map.empty, Set("alma1"), Set.empty, "2026-12-07")
+    assert(next == Map("alma1" -> Missing(1, "2026-12-07")))
+  }
+
+  it should "raise the count, and keep the first date, each harvest it stays missing" in {
+    val next = nextMissing(Map("alma1" -> Missing(2, "2026-08-01")), Set("alma1"), Set.empty, "2026-12-07")
+    assert(next == Map("alma1" -> Missing(3, "2026-08-01")))
+  }
+
+  it should "keep an id that was found until a harvest starts with it in its seed" in {
+    // Found, but this harvest's output is not committed yet. If that commit
+    // fails, the list is the only place the id is still held.
+    val before = Map("alma1" -> Missing(3, "2026-08-01"))
+    assert(nextMissing(before, Set.empty, Set.empty, "2026-12-07") == before)
+  }
+
+  it should "let go of an id that is another name for a record the seed holds" in {
+    val before = Map("alma1" -> Missing(3, "2026-08-01"), "alma2" -> Missing(1, "2026-11-01"))
+    assert(nextMissing(before, Set.empty, Set("alma1"), "2026-12-07") == Map("alma2" -> Missing(1, "2026-11-01")))
+  }
+
+  it should "never drop an id for having been missing a long time" in {
+    // Nothing is retired: an id stays, and stays asked for, until it is found.
+    val next = nextMissing(Map("alma1" -> Missing(40, "2020-01-01")), Set("alma1"), Set.empty, "2026-12-07")
+    assert(next == Map("alma1" -> Missing(41, "2020-01-01")))
+  }
+
+  "the not-found list" should "survive being written and read back" in {
+    val missing = Map("alma1" -> Missing(1, "2026-12-07"), "alma2" -> Missing(3, "2026-05-01"))
+    assert(parseMissing(formatMissing(missing).iterator) == missing)
+    val dir = java.nio.file.Files.createTempDirectory("primo-missing")
+    try {
+      assert(readMissing(dir).isEmpty) // no file yet
+      writeMissing(dir, missing)
+      assert(readMissing(dir) == missing)
+      writeMissing(dir, Map("alma3" -> Missing(1, "2026-12-08"))) // replaces, leaves no draft behind
+      assert(readMissing(dir) == Map("alma3" -> Missing(1, "2026-12-08")))
+      val left = java.nio.file.Files.list(dir)
+      try assert(left.count() == 1) finally left.close()
+    } finally {
+      java.nio.file.Files.deleteIfExists(dir.resolve(MissingFileName))
+      java.nio.file.Files.deleteIfExists(dir)
+    }
+  }
+
+  it should "fail, not read as empty, when the file is there and cannot be read" in {
+    // These ids are held nowhere else: going on without them would write the
+    // list back without them.
+    val dir = java.nio.file.Files.createTempDirectory("primo-missing-bad")
+    try {
+      java.nio.file.Files.createDirectory(dir.resolve(MissingFileName)) // a directory where the file should be
+      assertThrows[java.io.IOException](readMissing(dir))
+    } finally {
+      java.nio.file.Files.deleteIfExists(dir.resolve(MissingFileName))
+      java.nio.file.Files.deleteIfExists(dir)
+    }
+  }
+
+  it should "drop lines that do not parse, and not be read as an id file" in {
+    assert(parseMissing(Iterator("alma1\t2\t2026-12-07", "garbage", "alma2\tmany\t2026", "\t1\t2026")) ==
+      Map("alma1" -> Missing(2, "2026-12-07")))
+    assert(!MissingFileName.endsWith(PrimoIdDiscovery.IdFileSuffix))
+  }
+
+  "the id bank" should "hold what slicing wrote beside what discovery wrote" in {
+    val dir = java.nio.file.Files.createTempDirectory("primo-bank")
+    try {
+      assert(PrimoIdDiscovery.readBank(dir.resolve("absent")).isEmpty)
+      PrimoIdDiscovery.writeBank(dir, "20261201_154038.ids", Seq("alma1", "alma2"))
+      PrimoIdDiscovery.writeBank(dir, SlicedFilePrefix + "20261207_160000.ids", Seq("alma2", "alma3"))
+      writeMissing(dir, Map("alma9" -> Missing(1, "2026-12-07")))
+      assert(PrimoIdDiscovery.readBank(dir) == Set("alma1", "alma2", "alma3"))
+      assertThrows[IllegalArgumentException](PrimoIdDiscovery.writeBank(dir, "notes.txt", Seq("x")))
+    } finally {
+      val files = java.nio.file.Files.list(dir)
+      try files.forEach(f => java.nio.file.Files.delete(f))
+      finally files.close()
+      java.nio.file.Files.delete(dir)
+    }
+  }
 }

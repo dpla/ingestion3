@@ -719,11 +719,56 @@ The Primo Search API caps how deep one query can page: `offset + limit <= 2000`
 as documented, 2,999 in practice for Getty, and 500 for Mississippi, whose key is
 served on the guest tier. An offset-paging harvester therefore returns the first
 few hundred or few thousand records **and reports success** — which is how a 98%
-Getty shortfall reached production in February 2026. `PrimoRefreshHarvester`
-instead looks up every known record id directly, one record per request, with no
-offset involved.
+Getty shortfall reached production in February 2026.
 
-**A hub needs two things in `i3.conf`: its view and its base query.**
+`PrimoRefreshHarvester` works in three steps:
+
+1. **Slice.** `PrimoSlicePass` cuts the hub's published set into slices one
+   query can page — by creation date, then by title prefix to any depth — and
+   writes every record on every page. A page is one request for many records,
+   so this costs about a tenth of the requests of looking each record up
+   (about 0.09 per record, measured on MWDL in December 2026). The `newrecords`
+   discovery pass runs with it. Ids slicing reads that are held nowhere else
+   are banked to `<hub>/discovery/sliced-*.ids`, so a run that fails later does
+   not lose them. A tenant that cannot be sliced is recognised
+   from its own counts, in about 40 requests, and logs `<HUB> NOT SLICED`.
+   Getty is one. No hub needs configuring for this.
+2. **Look up.** Every id held that step 1 did not return is looked up directly,
+   one record per request, with no offset involved: the previous harvest's ids,
+   ids banked by discovery, and ids that records read so far name as merged
+   with them. An id that returns nothing is not dropped on that one answer: it
+   goes on `<hub>/discovery/_NOT_FOUND.tsv` and is asked for again by later
+   harvests until it is found. Nothing is retired automatically; the list
+   records how many harvests in a row each id has been missing from.
+3. **Compare.** What was read is checked against the hub's published total,
+   counting a group of merged records once, as the hub does.
+
+Two things about step 2 are easy to miss. A tenant that merges duplicate-looking
+records lists **one record per group** in search results, so slicing never sees
+the others; on MWDL that hid 7% of one source. The listed record names them
+(`pnx.display.dedupmemberids`) and each is looked up. And the published total
+counts groups, so the tally counts them the same way: it checks that every
+group was reached, and says nothing about whether every merged record was.
+
+A title slice replaces the hub's base query in the request, so it is only used
+when `partitionBaseFacets` restates that query or the query is a bare wildcard
+(the whole view). Otherwise the harvest logs `<HUB> NOT CUT BY TITLE` and
+slices by date alone, or not at all if dates do not divide the set.
+
+**The request allowance.** Ex Libris counts every request against a daily
+allowance that belongs to the hub's whole institution — all its keys, the
+library's own integrations included — and resets it at midnight GMT. When it is
+spent, everything is refused with a 429 until then. Measured in December 2026:
+Mississippi 200,000 a day, MWDL 520,000, Getty 1,000,000. The harvester reads
+what is left from each response (`X-Exl-Api-Remaining`) and stops itself, with
+an error naming `harvest.quota.reserve`, while that many requests remain.
+Re-run after midnight GMT. Every request of a harvest is behind that guard,
+discovery's included. It goes by what the last response reported, so requests
+already on their way when it trips still go: the reserve can be passed by up
+to one request per worker.
+
+**A hub needs two things in `i3.conf`: its view and its base query** (and
+`partitionBaseFacets`, below, when that query narrows the view).
 Everything else the tenant differs on is worked out against it on each run,
 because none of it can be relied on to stay put — Ex Libris changed the paging
 cap twice in 2026 — and because what works on one tenant does not on the next.
@@ -739,14 +784,17 @@ cap twice in 2026 — and because what works on one tenant does not on the next.
 |-----|---------|-------|-------------|
 | `harvest.query` | **Required.** The hub's whole published set; the tally target | `facet_local5,exact,DPLA` | `any,contains,**` |
 | `harvest.discovery.viewParams` | **Required.** The Primo view | `vid=DPLA,...` | `vid=01USM_INST:MDL,...` |
-| `harvest.discovery.partitionBaseFacets` | The base query restated as facets; added to every lookup and every title-prefix slice. **Needed whenever `harvest.query` narrows the view** | `facet_local5,include,DPLA` | unset |
+| `harvest.discovery.partitionBaseFacets` | The base query restated as facets; added to every lookup and every title-prefix slice. **Needed whenever `harvest.query` narrows the view**: without it lookups see the whole view, and nothing is cut by title | `facet_local5,include,DPLA` | unset |
 | `harvest.discovery.maxOffset` / `pageLimit` | Paging cap, as a hint to try first | `1999` / `1000` | `400` / `100` |
 | `harvest.lookup.query` (+ `digitsOnly`, `limit`) | Pins the lookup form instead of finding it | unset | unset |
-| `harvest.lookup.workers` | Concurrent lookups | default `6` | default |
+| `harvest.lookup.workers` | Concurrent requests, slicing and lookups alike | default `12` | default |
+| `harvest.slice.enabled` | Override: `false` forces a harvest by lookups alone, for a tenant whose slicing misbehaves in a way its counts do not show | unset | unset |
+| `harvest.quota.reserve` | Requests of the institution's daily allowance to leave unspent | default `20000` | default |
 | `harvest.lookup.maxShortfall` | Tally tolerance | default `0.005` | default |
 
-**Where the ids come from.** The seed is the previous harvest plus every id
-banked by discovery:
+**Where the ids for step 2 come from.** The seed is the previous harvest plus
+every id banked by discovery. A hub whose set can be sliced needs no seed for
+its first run; one that cannot does (`harvest.seed`).
 
 - *Previous harvest.* The harvester lists `$DPLA_DATA/<hub>/harvest/` and takes
   the newest directory carrying a `_SUCCESS` marker. Each run's output is the
@@ -771,6 +819,11 @@ before the next one restores from S3
 whatever is missing: banked ids always (`restore_discovery_ids`), and the newest
 complete harvest only when the box holds none (`restore_seed_harvest`).
 `discover.sh` restores banked ids before each run and uploads them after.
+The list of ids not found (`_NOT_FOUND.tsv`) travels with the id files, but
+it is rewritten by every harvest, so S3's copy is folded into the box's
+(`merge_not_found_list`) and never copied over it. If S3's copy cannot be read,
+the box's list is not uploaded until it has been: a `_NOT_FOUND.unmerged`
+file on the box marks that. A harvest that cannot save the list fails.
 In both directions the id files travel first and `_LAST_COMPLETE_RUN` only once
 they have all arrived (`restore_discovery_ids`, `upload_discovery_ids`): that
 marker is what lets the next run narrow its window, so it must never be
@@ -778,8 +831,8 @@ anywhere ahead of the ids it vouches for.
 `prune-hub-data.sh` never touches `discovery/` and always keeps the newest
 harvests.
 
-**A hub's first run needs a seed handed to it**, because there is no id-keyed
-harvest to find. Set `<hub>.harvest.seed` to a harvest activity directory or a
+**A hub that cannot be sliced needs a seed handed to it for its first run**,
+because there is no id-keyed harvest to find. Set `<hub>.harvest.seed` to a harvest activity directory or a
 newline-delimited id file ending `.txt` or `.ids` — the extension is the only
 signal, so a `.csv` would be handed to the Avro reader and fail. Remove the
 override once a harvest has completed. Use it for first runs and for backfilling
@@ -825,8 +878,13 @@ Their offline tests are `scripts/tests/test-mississippi-scripts.py`, run by
 switched on, the in-harvest pass is the only one it gets, and a quarterly cadence
 sits right on the edge of the 90-day window.
 
-**This is a workaround with real gaps:**
+**This is a workaround with real gaps**, most of them on a hub that cannot be
+sliced, where a record enters only through the seed or `newrecords`:
 
+- On a hub that can be sliced, a tenant that merges duplicate-looking records
+  hides the merged ones from search and from the published total. They are
+  found only when a record that was read names them. One we have never held,
+  that nothing read names, is missed and no check notices.
 - `newrecords` only flags records that are new to Primo. A record that already
   existed and was later added to what the hub publishes to DPLA is never in the
   window. Measured on Getty in November 2026: 65 long-standing Rosetta records
