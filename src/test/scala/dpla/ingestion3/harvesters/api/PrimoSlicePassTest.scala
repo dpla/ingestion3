@@ -6,7 +6,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import scala.jdk.CollectionConverters._
 import scala.util.{Failure, Success, Try}
 
@@ -289,6 +289,21 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     val (read, result, _) = run(records, tenant = Some(flaky))
     read shouldBe ids(records)
     result.shortfalls shouldBe Seq.empty
+  }
+
+  it should "ask again before deciding that title prefixes do not divide the set" in {
+    // No usable dates, every title under "a", and "a" counts zero the first time.
+    val records = (1 to 300).map(i => Rec(f"x$i%04d", s"accident ${words(i % 10)} ${words((i / 10) % 10)} $i", None))
+    val flaky = new Tenant(records, cap, datesIndexed = false) {
+      private val zeroed = new AtomicBoolean(false)
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit == 1 && query.q == "title,begins_with,a" && zeroed.compareAndSet(false, true))
+          Success(parse("""{"info":{"total":0},"docs":[]}"""))
+        else super.search(query)
+    }
+    val (read, result, _) = run(records, tenant = Some(flaky))
+    result.supported shouldBe true
+    read shouldBe ids(records)
   }
 
   it should "not ask again where the parts add up" in {

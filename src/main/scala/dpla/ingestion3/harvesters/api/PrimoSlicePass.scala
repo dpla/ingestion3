@@ -255,7 +255,26 @@ class PrimoSlicePass(
       }
     }
     def sum(counts: Seq[(String, Int)]): Int = counts.map(_._2).sum
-    val (next, nextEmpty) = counted(alphabet.map(prefix + _)).partition(_._2 > 0)
+    // A count of zero is not always the truth: a busy tenant has answered
+    // zero for a prefix that held hundreds of records (BYU, December 2026).
+    // So before anything is concluded from the parts falling short, every
+    // prefix that counted zero is asked once more. It costs a request each,
+    // and only where the parts do fall short.
+    def recounted(empty: Seq[(String, Int)]): Seq[(String, Int)] = {
+      val found = counted(empty.map(_._1)).filter(_._2 > 0)
+      if (found.nonEmpty)
+        logger.warn(
+          s"$label: under $here, ${found.size} prefix(es) counted zero and then ${sum(found)} row(s) when asked " +
+            s"again (${found.take(5).map(_._1).mkString("'", "', '", "'")}); read on the second count"
+        )
+      found
+    }
+    def coversTooLittle(counts: Seq[(String, Int)]): Boolean = prefix.isEmpty && sum(counts) < total * MinFirstCharacterCover
+    val (first, firstEmpty) = counted(alphabet.map(prefix + _)).partition(_._2 > 0)
+    // Asked again here where the first characters cover too little, since
+    // that is about to decide whether the set can be sliced at all.
+    val (next, nextEmpty) =
+      if (!titleBroken.get() && coversTooLittle(first)) (first ++ recounted(firstEmpty), Seq.empty) else (first, firstEmpty)
     val covered = sum(next)
 
     // A real prefix cannot match more than what it is a prefix of. Where one
@@ -268,8 +287,7 @@ class PrimoSlicePass(
     // is unusual (titles in another script, say), which cannot be told apart
     // from here: the slice is read as far as one query reaches, and only the
     // whole set failing this way says the tenant cannot be sliced at all.
-    val barelyCovered = prefix.isEmpty && covered < total * MinFirstCharacterCover
-    if (titleBroken.get() || barelyCovered) {
+    if (titleBroken.get() || coversTooLittle(next)) {
       val why = s"title prefixes do not divide $here ($covered of $total row(s) under ${next.size} prefix(es))"
       if (facets.isEmpty && prefix.isEmpty) unsupported.set(Some(why))
       else {
@@ -291,19 +309,8 @@ class PrimoSlicePass(
          else counted(alphabet.map(c => s"$prefix $c"))).partition(_._2 > 0)
       dispatch(spaced)
       val short = total - covered - sum(spaced)
-      // A count of zero is not always the truth: a busy tenant has answered
-      // zero for a prefix that held hundreds of records (BYU, December 2026).
-      // So before the remainder is put down to titles no next character
-      // reaches, every prefix that counted zero is asked once more. It costs
-      // a request each, and only where the parts already fall short.
-      val late =
-        if (short <= 0) Seq.empty
-        else counted((nextEmpty ++ spacedEmpty).map(_._1)).filter(_._2 > 0)
-      if (late.nonEmpty)
-        logger.warn(
-          s"$label: under $here, ${late.size} prefix(es) counted zero and then ${sum(late)} row(s) when asked " +
-            s"again (${late.take(5).map(_._1).mkString("'", "', '", "'")}); read on the second count"
-        )
+      // Zero counts are asked again before the remainder is read as residue.
+      val late = if (short <= 0) Seq.empty else recounted(nextEmpty ++ spacedEmpty)
       dispatch(late)
       val rest = short - sum(late)
       if (rest > 0) submit(read(prefix, facets, total, here, residue = Some(rest)))
