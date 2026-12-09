@@ -63,8 +63,15 @@ case class SlicePassResult(
   *      next character of the title, to any depth. Titles that continue with a
   *      space are cut on the character after the space.
   *   4. What no next character reaches -- a title that ends there, or goes on
-  *      with punctuation -- is read by paging the slice under several sort
-  *      orders, and reported, because whether that read all of it cannot be
+  *      with punctuation ("B&B Diner", "L-O-U Symphony") -- is asked for as
+  *      the slice less every continuation already cut: `begins_with b NOT
+  *      begins_with ba NOT begins_with bb ...`. Punctuation cannot be asked
+  *      for directly: Primo drops it from the query, so `b&` is read as `b`.
+  *      On Mississippi this reached 193 rows, 44 of them records no harvest
+  *      had held (December 2026).
+  *   5. Where the tenant will not answer that query, or does not narrow by
+  *      it, the slice is paged under several sort orders instead, and
+  *      reported, because whether that read all of the remainder cannot be
   *      told.
   *
   * WHAT IT DOES NOT GUARANTEE
@@ -125,6 +132,11 @@ class PrimoSlicePass(
     * character, per slice.
     */
   private val titleBroken = new AtomicBoolean(false)
+
+  /** Set once a query with NOT has matched as much as the slice it was taken
+    * from: the tenant does not narrow by it, and is not asked to again.
+    */
+  private val notIgnored = new AtomicBoolean(false)
 
   private val offsets: Seq[Int] = PrimoIdDiscovery.pageOffsets(cap.pageLimit, cap.maxOffset)
 
@@ -270,7 +282,8 @@ class PrimoSlicePass(
       found
     }
     def coversTooLittle(counts: Seq[(String, Int)]): Boolean = prefix.isEmpty && sum(counts) < total * MinFirstCharacterCover
-    val (first, firstEmpty) = counted(alphabet.map(prefix + _)).partition(_._2 > 0)
+    val nextPrefixes = alphabet.map(prefix + _)
+    val (first, firstEmpty) = counted(nextPrefixes).partition(_._2 > 0)
     // Asked again here where the first characters cover too little, since
     // that is about to decide whether the set can be sliced at all.
     val (next, nextEmpty) =
@@ -297,6 +310,29 @@ class PrimoSlicePass(
       return
     }
 
+    // Reads the rows that none of the continuations reaches, by asking for
+    // the slice without them. A count of zero, or none, is asked again, as
+    // every count that decides something is. A tenant that answers with as
+    // many rows as the slice itself does not narrow by NOT, and is not asked
+    // again; that, a refusal, or a base query of several clauses (chaining
+    // onto one would change what its first clause means) leaves the whole
+    // slice to be paged.
+    def readRest(rest: Int, continuations: Seq[String]): Unit = {
+      def paged(): Unit = read(prefix, facets, total, here, residue = Some(rest))
+      val (q, f) = target(prefix, facets)
+      if (notIgnored.get() || q.contains(";")) return paged()
+      val without = withoutPrefixes(q, titleField, continuations)
+      count(without, f).filter(_ > 0).orElse(count(without, f)) match {
+        case Some(0) =>
+          logger.info(s"$label: $here is $rest row(s) more than its parts, and holds none that no next character reaches")
+        case Some(n) if n < total => readQuery(without, f, n, s"$here, no next character")
+        case Some(_) =>
+          notIgnored.set(true)
+          paged()
+        case None => paged()
+      }
+    }
+
     def dispatch(children: Seq[(String, Int)]): Unit = children.foreach { case (p, n) =>
       submit(cutByTitle(facets, p, n, what))
     }
@@ -304,16 +340,15 @@ class PrimoSlicePass(
 
     if (covered < total) {
       // Titles that go on with a space are cut on the character after it.
-      val (spaced, spacedEmpty) =
-        (if (prefix.isEmpty || prefix.endsWith(" ")) Seq.empty
-         else counted(alphabet.map(c => s"$prefix $c"))).partition(_._2 > 0)
+      val afterSpace = if (prefix.isEmpty || prefix.endsWith(" ")) Seq.empty else alphabet.map(c => s"$prefix $c")
+      val (spaced, spacedEmpty) = counted(afterSpace).partition(_._2 > 0)
       dispatch(spaced)
       val short = total - covered - sum(spaced)
       // Zero counts are asked again before the remainder is read as residue.
       val late = if (short <= 0) Seq.empty else recounted(nextEmpty ++ spacedEmpty)
       dispatch(late)
       val rest = short - sum(late)
-      if (rest > 0) submit(read(prefix, facets, total, here, residue = Some(rest)))
+      if (rest > 0) submit(readRest(rest, nextPrefixes ++ afterSpace))
     }
   }
 
@@ -367,6 +402,10 @@ class PrimoSlicePass(
     */
   private def read(prefix: String, facets: Seq[String], total: Int, what: String, residue: Option[Int] = None): Unit = {
     val (q, f) = target(prefix, facets)
+    readQuery(q, f, total, what, residue)
+  }
+
+  private def readQuery(q: String, f: Seq[String], total: Int, what: String, residue: Option[Int] = None): Unit = {
     val ids = ConcurrentHashMap.newKeySet[String]()
     val (rows, failed) = page(q, f, total, None, ids, what)
     if (rows >= total) return
@@ -408,6 +447,12 @@ object PrimoSlicePass {
     * must be before `begins_with` is taken not to be a prefix on the tenant.
     */
   val NotAPrefixFactor = 2
+
+  /** A query for what `q` matches whose title begins with none of `prefixes`.
+    * Primo reads a clause's trailing operator as joining it to the next one.
+    */
+  def withoutPrefixes(q: String, titleField: String, prefixes: Seq[String]): String =
+    (q +: prefixes.map(PrimoIdDiscovery.titleClause(titleField, _))).mkString(",NOT;")
 
   /** Sort orders a slice is paged in when one pass did not read all of it. */
   val OtherOrders: Seq[String] = Seq("title", "author", "date_a", "date_d")

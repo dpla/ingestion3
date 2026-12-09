@@ -29,20 +29,28 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
       prefixIsWord: Boolean = false,
       datesIndexed: Boolean = true,
       // every dated record matches every range of years, whatever its date
-      rangesIgnored: Boolean = false
+      rangesIgnored: Boolean = false,
+      // a query of several clauses is an error
+      notRefused: Boolean = false,
+      // only the first clause of a query is applied
+      notIgnored: Boolean = false
   ) {
     val requests = new AtomicInteger(0)
     val asked = new java.util.concurrent.ConcurrentLinkedQueue[String]()
 
     private val Range = """facet_searchcreationdate,(include|exclude),\[(\d+) TO (\d+)\]""".r
 
+    private def clause(r: Rec, c: String): Boolean = c.split(",", 3) match {
+      case Array("title", "begins_with", p) =>
+        if (prefixIsWord) r.title.toLowerCase.split(" ").headOption.contains(p)
+        else r.title.toLowerCase.startsWith(p)
+      case _ => true
+    }
+
     private def matches(r: Rec, q: String, facets: Seq[String]): Boolean = {
-      val byQuery = q.split(",", 3) match {
-        case Array("title", "begins_with", p) =>
-          if (prefixIsWord) r.title.toLowerCase.split(" ").headOption.contains(p)
-          else r.title.toLowerCase.startsWith(p)
-        case _ => true
-      }
+      // `a,NOT;b,NOT;c` is a, and neither b nor c.
+      val first +: others = q.split(",NOT;").toSeq
+      val byQuery = clause(r, first) && (notIgnored || !others.exists(clause(r, _)))
       byQuery && facets.forall {
         case Range(_, _, _) if !datesIndexed => false
         case Range("include", _, _) if rangesIgnored => r.year.isDefined
@@ -55,6 +63,7 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     def search(query: SliceQuery): Try[JValue] = {
       requests.incrementAndGet()
       asked.add(query.q)
+      if (notRefused && query.q.contains(";")) return Failure(new RuntimeException("Code: 400\nMessage: bad query"))
       if (query.offset + query.limit > cap.ceiling && query.limit > 1)
         return Failure(new RuntimeException("Code: 403\nMessage: offset exceeded"))
       val hits = records.filter(matches(_, query.q, query.facets))
@@ -166,6 +175,35 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     val longer = (1 to 200).map(i => Rec(f"l$i%04d", s"dam ${words(i % 10)} ${words((i / 10) % 10)} $i", Some(1947)))
     val (read, _, _) = run(exact ++ longer)
     read shouldBe ids(exact ++ longer)
+  }
+
+  // 300 titles under "b", of which 20 go on with "&": Primo drops the "&"
+  // from a query, so they are under no longer prefix.
+  private val plain = (1 to 280).map(i => Rec(f"p$i%04d", s"b${words(i % 10)} ${words((i / 10) % 10)} $i", Some(1947)))
+  private val odd = (1 to 20).map(i => Rec(f"o$i%04d", s"b&b diner, image $i", Some(1947)))
+
+  it should "read titles that go on with punctuation, which no prefix can ask for" in {
+    val (read, result, tenant) = run(plain ++ odd)
+    read shouldBe ids(plain ++ odd)
+    result.complete shouldBe true
+    // The 20 are read by one query for them alone, not by paging all 300.
+    tenant.asked.asScala.count(q => q.startsWith("title,begins_with,b,NOT;")) shouldBe 3
+  }
+
+  it should "read titles that begin with no letter or digit" in {
+    val worded = (1 to 280).map(i => Rec(f"w$i%04d", s"${words(i % 10)} ${words((i / 10) % 10)} $i", None))
+    val quoted = (1 to 20).map(i => Rec(f"q$i%04d", s"“ye olde budget” $i", None))
+    val (read, result, tenant) = run(worded ++ quoted)
+    read shouldBe ids(worded ++ quoted)
+    result.complete shouldBe true
+    tenant.asked.asScala.exists(_.startsWith("any,contains,**,NOT;title,begins_with,0,NOT;")) shouldBe true
+  }
+
+  it should "page the whole slice where the tenant refuses a query with NOT, and say so" in {
+    for (tenant <- Seq(new Tenant(plain ++ odd, cap, notRefused = true), new Tenant(plain ++ odd, cap, notIgnored = true))) {
+      val (_, result, _) = run(plain ++ odd, tenant = Some(tenant))
+      result.shortfalls.exists(_.contains("reached by no next character")) shouldBe true
+    }
   }
 
   it should "cut by title alone when dates do not account for the set" in {

@@ -726,7 +726,9 @@ object PrimoIdDiscovery {
       facets: Seq[String]
   ): (String, Seq[String]) =
     if (prefix.isEmpty) (baseQuery, facets)
-    else (s"$titleField,begins_with,$prefix", baseFacets ++ facets)
+    else (titleClause(titleField, prefix), baseFacets ++ facets)
+
+  def titleClause(titleField: String, prefix: String): String = s"$titleField,begins_with,$prefix"
 
   /** Names of the files in a directory; none if it is missing or unreadable. */
   def fileNamesIn(dir: Path): Seq[String] =
