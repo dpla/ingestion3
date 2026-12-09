@@ -29,7 +29,7 @@ slack_notify_resilient() {
     if ! slack_notify "$@"; then
         sleep 15
         # The first attempt already mirrored; retry the primary post only.
-        SLACK_MIRROR_WEBHOOK="" slack_notify "$@" || log_warn "Slack notify failed on retry (message: ${1:-})"
+        SLACK_MIRROR_WEBHOOK="" TEAMS_MIRROR_WEBHOOK="" slack_notify "$@" || log_warn "Slack notify failed on retry (message: ${1:-})"
     fi
 }
 

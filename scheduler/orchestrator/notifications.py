@@ -9,6 +9,7 @@ from typing import Optional
 import urllib.request
 import urllib.error
 
+from .teams import MENTION_RE, teams_card
 from .s3_utils import build_s3_paths, count_avro_records, count_jsonl_records, get_latest_dir
 
 
@@ -19,12 +20,6 @@ MAX_SLACK_TEXT_LENGTH = 35000
 MAX_FAILURE_SLACK_HUBS = 10
 MAX_ERROR_LINES_CHARS = 2500
 MAX_OAI_CONTEXT_CHARS = 2500
-
-# Every Slack mention token: <@...> (users) and <!...> (here, channel, everyone,
-# user groups, anything Slack adds later), with any trailing space. <!date^...>
-# tokens, links and channel links are left alone. Plain-text @here does not
-# notify through a webhook unless link_names/parse is set, which we never do.
-_SLACK_MENTION_RE = re.compile(r"<(?:@|!(?!date\^))[^>]*>\s?")
 
 
 def _post_webhook(webhook: str, payload: dict, label: str, timeout: int = 10) -> bool:
@@ -60,8 +55,27 @@ def post_slack_mirror(payload: dict, webhook: Optional[str]) -> None:
         return
     mirrored = dict(payload)
     if isinstance(mirrored.get("text"), str):
-        mirrored["text"] = _SLACK_MENTION_RE.sub("", mirrored["text"])
+        mirrored["text"] = MENTION_RE.sub("", mirrored["text"])
     _post_webhook(webhook, mirrored, "mirror notification", timeout=5)
+
+
+def post_teams_mirror(payload: dict, webhook: Optional[str]) -> None:
+    """Post a copy of a Slack payload's text to a Microsoft Teams channel webhook.
+
+    No-op when ``webhook`` is empty or the payload has no ``text``. The text is
+    converted from Slack's markup to a Teams card (see teams.py). Best-effort,
+    like the Slack mirror.
+    """
+    text = payload.get("text")
+    if not webhook or not isinstance(text, str):
+        return
+    _post_webhook(webhook, teams_card(text), "Teams mirror notification", timeout=5)
+
+
+def post_mirrors(payload: dict, slack_webhook: Optional[str], teams_webhook: Optional[str]) -> None:
+    """Send the copies of a notification: second Slack workspace, then Teams."""
+    post_slack_mirror(payload, slack_webhook)
+    post_teams_mirror(payload, teams_webhook)
 
 
 class Notifier:
@@ -428,7 +442,7 @@ class Notifier:
         webhook = self.config.slack_tech_webhook or self.config.slack_webhook
         if webhook:
             _post_webhook(webhook, payload, "#tech notification")
-        post_slack_mirror(payload, self.config.slack_mirror_webhook)
+        post_mirrors(payload, self.config.slack_mirror_webhook, self.config.teams_mirror_webhook)
 
     # =========================================================================
     # Anomaly alerts
@@ -1204,14 +1218,18 @@ class Notifier:
         return "\n".join(lines)
 
     def _slack_enabled(self) -> bool:
-        """True when a primary or mirror webhook is configured."""
-        return bool(self.config.slack_webhook or self.config.slack_mirror_webhook)
+        """True when any destination is configured: primary Slack, Slack mirror or Teams."""
+        return bool(
+            self.config.slack_webhook
+            or self.config.slack_mirror_webhook
+            or self.config.teams_mirror_webhook
+        )
 
     def _send_slack(self, payload: dict):
-        """Send a Slack webhook message (and a copy to the mirror, if configured)."""
+        """Send a Slack webhook message (and copies to the mirrors, if configured)."""
         if self.config.slack_webhook:
             _post_webhook(self.config.slack_webhook, payload, "notification")
-        post_slack_mirror(payload, self.config.slack_mirror_webhook)
+        post_mirrors(payload, self.config.slack_mirror_webhook, self.config.teams_mirror_webhook)
 
     def _create_github_issue(self, failure_report: dict):
         """Create a GitHub issue for failures."""

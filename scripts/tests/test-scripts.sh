@@ -731,6 +731,40 @@ STUB
         "rm -f '$stubdir/log'; env PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' SLACK_MIRROR_WEBHOOK=https://hooks.example/mirror \
          bash -c 'source \"$common_sh\" && slack_mirror \"<!here> <@U0ABC123> <!subteam^S0GRP123> <!subteam^S0GRP456|@ops> done <https://example.org|link>\"' && grep -q ': \\\"done <https://example.org|link>\\\"' '$stubdir/log' && ! grep -q -e '!here' -e 'U0ABC123' -e subteam '$stubdir/log'"
 
+    run_test "slack_notify also posts a converted card to TEAMS_MIRROR_WEBHOOK" \
+        "rm -f '$stubdir/log'; env -u SLACK_BOT_TOKEN -u SLACK_TOKEN -u SLACK_MIRROR_WEBHOOK PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' TEAMS_MIRROR_WEBHOOK=https://teams.example/hook \
+         bash -c 'source \"$common_sh\" && slack_notify \":x: *failed* for \\\`hub\\\`\"' && grep -q '^https://teams.example/hook\$' '$stubdir/log' && grep -q 'AdaptiveCard' '$stubdir/log' && grep -q '\*\*failed\*\* for hub' '$stubdir/log'"
+
+    run_test "slack_notify does not call Teams when TEAMS_MIRROR_WEBHOOK is unset" \
+        "rm -f '$stubdir/log'; env -u TEAMS_MIRROR_WEBHOOK PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' SLACK_BOT_TOKEN=xoxb-test \
+         bash -c 'source \"$common_sh\" && slack_notify hello' && ! grep -q 'AdaptiveCard' '$stubdir/log'"
+
+    # slack_notify_resilient (ingest.sh) retries a failed primary post once. The
+    # retry must not send the mirrors a second time.
+    cat > "$stubdir/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >> "$CURL_LOG"
+case "$*" in
+    # Reject the first chat.postMessage (this call is already in the log).
+    *chat.postMessage*) [ "$(grep -c chat.postMessage "$CURL_LOG")" -gt 1 ] && echo '{"ok":true}' || echo '{"ok":false}' ;;
+    *) echo '{"ok":true}' ;;
+esac
+STUB
+    chmod +x "$stubdir/curl"
+    # ingest.sh runs a pipeline when sourced, so lift just the function out of it.
+    cat > "$stubdir/resilient.sh" <<'RUNNER'
+#!/usr/bin/env bash
+source "$1"
+eval "$(awk '/^slack_notify_resilient\(\) \{/,/^\}/' "$2")"
+sleep() { :; }   # skip the pause before the retry
+slack_notify_resilient hello
+RUNNER
+
+    run_test "slack_notify_resilient retries the primary post without re-sending the mirrors" \
+        "rm -f '$stubdir/log'; env PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' SLACK_BOT_TOKEN=xoxb-test SLACK_MIRROR_WEBHOOK=https://hooks.example/mirror TEAMS_MIRROR_WEBHOOK=https://teams.example/hook \
+         bash '$stubdir/resilient.sh' '$common_sh' '$SCRIPTS_DIR/ingest.sh' \
+         && [ \"\$(grep -c chat.postMessage '$stubdir/log')\" = 2 ] && [ \"\$(grep -cx 'https://hooks.example/mirror' '$stubdir/log')\" = 1 ] && [ \"\$(grep -cx 'https://teams.example/hook' '$stubdir/log')\" = 1 ]"
+
     rm -rf "$stubdir"
 }
 

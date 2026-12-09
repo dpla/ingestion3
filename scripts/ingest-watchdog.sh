@@ -38,7 +38,8 @@ HEARTBEAT_INTERVAL_SECS=$((60 * 60))  # 1 hour
 
 [[ -d "$STATUS_DIR" ]] || exit 0
 
-# Load credentials (provides SLACK_BOT_TOKEN, SLACK_CHANNEL, SLACK_MIRROR_WEBHOOK)
+# Load credentials (provides SLACK_BOT_TOKEN, SLACK_CHANNEL, SLACK_MIRROR_WEBHOOK,
+# TEAMS_MIRROR_WEBHOOK)
 [[ -f "$ENV_FILE" ]] && source "$ENV_FILE"
 
 # Log a warning. Cron appends this script's stderr to watchdog.log.
@@ -79,6 +80,14 @@ print(json.dumps({'channel': sys.argv[1], 'text': sys.argv[2]}))" \
 import json, re, sys
 text = re.sub(r'<(?:@|!(?!date\^))[^>]*>\s?', '', sys.argv[1])
 print(json.dumps({'text': text}))" "$msg"); then
+        curl -s --connect-timeout 5 --max-time 10 -X POST "$hook" \
+            -H "Content-Type: application/json" \
+            -d "$payload" > /dev/null 2>&1 || true
+    fi
+    # Mirror to a Microsoft Teams channel when TEAMS_MIRROR_WEBHOOK is set
+    # (best-effort). Same behaviour as teams_mirror in common.sh.
+    hook="${TEAMS_MIRROR_WEBHOOK:-}"
+    if [[ -n "$hook" ]] && payload=$(python3 "$SCRIPT_DIR/../scheduler/orchestrator/teams.py" "$msg" 2>/dev/null); then
         curl -s --connect-timeout 5 --max-time 10 -X POST "$hook" \
             -H "Content-Type: application/json" \
             -d "$payload" > /dev/null 2>&1 || true

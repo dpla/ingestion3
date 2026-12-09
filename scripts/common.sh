@@ -328,6 +328,26 @@ print(json.dumps({'text': text}))" "$1") || return 0
     return 0
 }
 
+# Mirror a message to a Microsoft Teams channel.
+# Reads TEAMS_MIRROR_WEBHOOK (a Teams Workflows webhook URL) from the
+# environment; silently skips if it is not set. The Slack-formatted text is
+# converted to a Teams card by scheduler/orchestrator/teams.py. Best-effort,
+# like slack_mirror: it never fails the caller.
+#
+# Usage: teams_mirror "message text"
+#
+teams_mirror() {
+    local hook="${TEAMS_MIRROR_WEBHOOK:-}"
+    [[ -z "$hook" ]] && return 0
+    local payload
+    payload=$(python3 "$(dirname "${BASH_SOURCE[0]}")/../scheduler/orchestrator/teams.py" "$1" 2>/dev/null) || return 0
+    curl -s --connect-timeout 5 --max-time 10 \
+        -X POST "$hook" \
+        -H "Content-Type: application/json" \
+        -d "$payload" > /dev/null 2>&1 || true
+    return 0
+}
+
 # Post to the primary workspace (#tech-alerts) via chat.postMessage.
 # Returns 0 when skipped (no token) or on API success, 1 on failure.
 _slack_post_primary() {
@@ -351,8 +371,9 @@ _slack_post_primary() {
 # Send a Slack notification to #tech-alerts.
 # Reads SLACK_BOT_TOKEN and SLACK_CHANNEL from the environment (.env file).
 # Silently skips if SLACK_BOT_TOKEN is not configured.
-# Then mirrors the same text via slack_mirror when SLACK_MIRROR_WEBHOOK is set.
-# The return status is the primary post's; the mirror never changes it.
+# Then mirrors the same text via slack_mirror (SLACK_MIRROR_WEBHOOK) and
+# teams_mirror (TEAMS_MIRROR_WEBHOOK) when those are set.
+# The return status is the primary post's; the mirrors never change it.
 #
 # Usage: slack_notify "message text"
 #
@@ -362,7 +383,15 @@ slack_notify() {
     msg=$(printf '%b' "$1")
     local rc=0
     _slack_post_primary "$msg" || rc=$?
-    slack_mirror "$msg"
+    # Send the two copies at the same time, so a dead mirror costs one timeout,
+    # not two. Wait for exactly these two jobs: a bare `wait` would also wait
+    # for the heartbeat loop.
+    local slack_pid teams_pid
+    slack_mirror "$msg" &
+    slack_pid=$!
+    teams_mirror "$msg" &
+    teams_pid=$!
+    wait "$slack_pid" "$teams_pid" || true
     return "$rc"
 }
 
