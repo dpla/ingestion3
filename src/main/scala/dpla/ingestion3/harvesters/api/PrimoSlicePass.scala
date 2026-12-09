@@ -64,7 +64,7 @@ case class SlicePassResult(
   *      space are cut on the character after the space.
   *   4. What no next character reaches -- a title that ends there, or goes on
   *      with punctuation ("B&B Diner", "L-O-U Symphony") -- is asked for as
-  *      the slice less every continuation already cut: `begins_with b NOT
+  *      the slice less every longer prefix sent on to be read: `begins_with b NOT
   *      begins_with ba NOT begins_with bb ...`. Punctuation cannot be asked
   *      for directly: Primo drops it from the query, so `b&` is read as `b`.
   *      On Mississippi this reached 193 rows, 44 of them records no harvest
@@ -282,8 +282,7 @@ class PrimoSlicePass(
       found
     }
     def coversTooLittle(counts: Seq[(String, Int)]): Boolean = prefix.isEmpty && sum(counts) < total * MinFirstCharacterCover
-    val nextPrefixes = alphabet.map(prefix + _)
-    val (first, firstEmpty) = counted(nextPrefixes).partition(_._2 > 0)
+    val (first, firstEmpty) = counted(alphabet.map(prefix + _)).partition(_._2 > 0)
     // Asked again here where the first characters cover too little, since
     // that is about to decide whether the set can be sliced at all.
     val (next, nextEmpty) =
@@ -310,18 +309,23 @@ class PrimoSlicePass(
       return
     }
 
-    // Reads the rows that none of the continuations reaches, by asking for
-    // the slice without them. A count of zero, or none, is asked again, as
-    // every count that decides something is. A tenant that answers with as
-    // many rows as the slice itself does not narrow by NOT, and is not asked
-    // again; that, a refusal, or a base query of several clauses (chaining
-    // onto one would change what its first clause means) leaves the whole
-    // slice to be paged.
-    def readRest(rest: Int, continuations: Seq[String]): Unit = {
+    // Reads the rows that the slices cut from this one do not reach, by
+    // asking for the slice without them. `cut` is only the prefixes sent on
+    // to be read: one that counted zero twice, or could not be counted, may
+    // still hold records, and stays in what is left. With nothing cut, what
+    // is left is the slice.
+    //
+    // A count of zero, or none, is asked again, as every count that decides
+    // something is. A tenant that answers with as many rows as the slice
+    // itself does not narrow by NOT, and is not asked again. That, a refusal,
+    // or a base query of several clauses (chaining onto one would change
+    // what its first clause means) leaves the whole slice to be paged.
+    def readRest(rest: Int, cut: Seq[String]): Unit = {
       def paged(): Unit = read(prefix, facets, total, here, residue = Some(rest))
       val (q, f) = target(prefix, facets)
+      if (cut.isEmpty) return read(prefix, facets, total, here)
       if (notIgnored.get() || q.contains(";")) return paged()
-      val without = withoutPrefixes(q, titleField, continuations)
+      val without = withoutPrefixes(q, titleField, cut)
       count(without, f).filter(_ > 0).orElse(count(without, f)) match {
         case Some(0) =>
           logger.info(s"$label: $here is $rest row(s) more than its parts, and holds none that no next character reaches")
@@ -348,7 +352,7 @@ class PrimoSlicePass(
       val late = if (short <= 0) Seq.empty else recounted(nextEmpty ++ spacedEmpty)
       dispatch(late)
       val rest = short - sum(late)
-      if (rest > 0) submit(readRest(rest, nextPrefixes ++ afterSpace))
+      if (rest > 0) submit(readRest(rest, (next ++ spaced ++ late).map(_._1)))
     }
   }
 

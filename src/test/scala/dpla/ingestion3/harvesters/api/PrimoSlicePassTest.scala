@@ -80,6 +80,8 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     }
   }
 
+  private val noRows: Try[JValue] = Success(parse("""{"info":{"total":0},"docs":[]}"""))
+
   private val cap = Cap(maxOffset = 40, pageLimit = 10) // one query reaches 50 records
 
   private def run(
@@ -196,7 +198,7 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     val (read, result, tenant) = run(worded ++ quoted)
     read shouldBe ids(worded ++ quoted)
     result.complete shouldBe true
-    tenant.asked.asScala.exists(_.startsWith("any,contains,**,NOT;title,begins_with,0,NOT;")) shouldBe true
+    tenant.asked.asScala.exists(_.startsWith("any,contains,**,NOT;title,begins_with,a,NOT;")) shouldBe true
   }
 
   it should "page the whole slice where the tenant refuses a query with NOT, and say so" in {
@@ -204,6 +206,29 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
       val (_, result, _) = run(plain ++ odd, tenant = Some(tenant))
       result.shortfalls.exists(_.contains("reached by no next character")) shouldBe true
     }
+  }
+
+  it should "read a prefix that counted zero both times, in what is left of the slice" in {
+    val quiet = (1 to 20).map(i => Rec(f"q$i%04d", s"bq$i", Some(1947)))
+    // A tenant that always answers zero when "bq" is counted on its own.
+    val deaf = new Tenant(plain ++ quiet, cap) {
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit == 1 && query.q == "title,begins_with,bq") noRows
+        else super.search(query)
+    }
+    val (read, result, _) = run(plain ++ quiet, tenant = Some(deaf))
+    read shouldBe ids(plain ++ quiet)
+    result.complete shouldBe true
+  }
+
+  it should "go on asking with NOT after a slice in which no longer prefix held anything" in {
+    // Every title under "c" goes on with "&", so nothing is cut from it and
+    // the query for what is left would be the slice itself. That says
+    // nothing about whether the tenant narrows by NOT.
+    val allOdd = (1 to 300).map(i => Rec(f"c$i%04d", s"c&c no $i", Some(1946)))
+    val (read, _, tenant) = run(allOdd ++ plain ++ odd, workers = 1)
+    ids(plain ++ odd).subsetOf(read) shouldBe true
+    tenant.asked.asScala.exists(_.startsWith("title,begins_with,b,NOT;")) shouldBe true
   }
 
   it should "cut by title alone when dates do not account for the set" in {
@@ -321,7 +346,7 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
       private val counted = ConcurrentHashMap.newKeySet[String]()
       override def search(query: SliceQuery): Try[JValue] =
         if (query.limit == 1 && query.q.startsWith("title,begins_with,r") && counted.add(query.q))
-          Success(parse("""{"info":{"total":0},"docs":[]}"""))
+          noRows
         else super.search(query)
     }
     val (read, result, _) = run(records, tenant = Some(flaky))
@@ -336,7 +361,7 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
       private val zeroed = new AtomicBoolean(false)
       override def search(query: SliceQuery): Try[JValue] =
         if (query.limit == 1 && query.q == "title,begins_with,a" && zeroed.compareAndSet(false, true))
-          Success(parse("""{"info":{"total":0},"docs":[]}"""))
+          noRows
         else super.search(query)
     }
     val (read, result, _) = run(records, tenant = Some(flaky))
