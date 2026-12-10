@@ -63,8 +63,15 @@ case class SlicePassResult(
   *      next character of the title, to any depth. Titles that continue with a
   *      space are cut on the character after the space.
   *   4. What no next character reaches -- a title that ends there, or goes on
-  *      with punctuation -- is read by paging the slice under several sort
-  *      orders, and reported, because whether that read all of it cannot be
+  *      with punctuation ("B&B Diner", "L-O-U Symphony") -- is asked for as
+  *      the slice less every longer prefix sent on to be read: `begins_with b NOT
+  *      begins_with ba NOT begins_with bb ...`. Punctuation cannot be asked
+  *      for directly: Primo drops it from the query, so `b&` is read as `b`.
+  *      On Mississippi this reached 193 rows, 44 of them records no harvest
+  *      had held (December 2026).
+  *   5. Where the tenant will not answer that query, or does not narrow by
+  *      it, the slice is paged under several sort orders instead, and
+  *      reported, because whether that read all of the remainder cannot be
   *      told.
   *
   * WHAT IT DOES NOT GUARANTEE
@@ -125,6 +132,11 @@ class PrimoSlicePass(
     * character, per slice.
     */
   private val titleBroken = new AtomicBoolean(false)
+
+  /** Set once a query with NOT has matched as much as the slice it was taken
+    * from: the tenant does not narrow by it, and is not asked to again.
+    */
+  private val notIgnored = new AtomicBoolean(false)
 
   private val offsets: Seq[Int] = PrimoIdDiscovery.pageOffsets(cap.pageLimit, cap.maxOffset)
 
@@ -297,6 +309,51 @@ class PrimoSlicePass(
       return
     }
 
+    // Reads the rows that the slices cut from this one do not reach, by
+    // asking for the slice without them. `cut` is only the prefixes sent on
+    // to be read: one that counted zero twice, or could not be counted, may
+    // still hold records, and stays in what is left. With nothing cut, what
+    // is left is the slice.
+    //
+    // A count of zero, or none, is asked again, as every count that decides
+    // something is, the slice's own included. A tenant that answers with as many rows as the slice
+    // holds now does not narrow by NOT, and is not asked again. That, a refusal,
+    // or a base query of several clauses (chaining onto one would change
+    // what its first clause means) leaves the whole slice to be paged.
+    def readRest(rest: Int, cut: Seq[String]): Unit = {
+      def paged(): Unit = read(prefix, facets, total, here, residue = Some(rest))
+      val (q, f) = target(prefix, facets)
+      if (cut.isEmpty) return read(prefix, facets, total, here)
+      if (notIgnored.get() || q.contains(";")) return paged()
+      val without = withoutPrefixes(q, titleField, cut)
+      // Asked for only when what is left comes to as many rows as the slice
+      // was counted at: either NOT took nothing out, or the slice has grown
+      // since, and counting it again tells which.
+      def twice(query: String): Option[Int] = count(query, f).filter(_ > 0).orElse(count(query, f))
+      lazy val now = twice(q)
+      val leftover = s"$here, no next character"
+      twice(without) match {
+        // Zero both times, where the parts fall `rest` short of the slice.
+        // The count is not taken for the answer: the rows are asked for, as
+        // far as one query reaches, and the slice is reported unless at
+        // least `rest` came and there can be no more.
+        case Some(0) =>
+          val ids = ConcurrentHashMap.newKeySet[String]()
+          val (rows, failed) = page(without, f, total, None, ids, leftover)
+          if (failed || rows < rest || rows >= cap.ceiling)
+            shortfalls.add(
+              s"$leftover: counted zero twice where the parts fall $rest row(s) short of the slice; " +
+                s"read ${ids.size} record(s)"
+            )
+        case Some(n) if n < total || now.exists(n < _) => readQuery(without, f, n, leftover)
+        // Only a slice known to hold rows shows that NOT took nothing out.
+        case Some(_) if now.exists(_ > 0) =>
+          notIgnored.set(true)
+          paged()
+        case _ => paged()
+      }
+    }
+
     def dispatch(children: Seq[(String, Int)]): Unit = children.foreach { case (p, n) =>
       submit(cutByTitle(facets, p, n, what))
     }
@@ -304,16 +361,15 @@ class PrimoSlicePass(
 
     if (covered < total) {
       // Titles that go on with a space are cut on the character after it.
-      val (spaced, spacedEmpty) =
-        (if (prefix.isEmpty || prefix.endsWith(" ")) Seq.empty
-         else counted(alphabet.map(c => s"$prefix $c"))).partition(_._2 > 0)
+      val afterSpace = if (prefix.isEmpty || prefix.endsWith(" ")) Seq.empty else alphabet.map(c => s"$prefix $c")
+      val (spaced, spacedEmpty) = counted(afterSpace).partition(_._2 > 0)
       dispatch(spaced)
       val short = total - covered - sum(spaced)
       // Zero counts are asked again before the remainder is read as residue.
       val late = if (short <= 0) Seq.empty else recounted(nextEmpty ++ spacedEmpty)
       dispatch(late)
       val rest = short - sum(late)
-      if (rest > 0) submit(read(prefix, facets, total, here, residue = Some(rest)))
+      if (rest > 0) submit(readRest(rest, (next ++ spaced ++ late).map(_._1)))
     }
   }
 
@@ -367,6 +423,10 @@ class PrimoSlicePass(
     */
   private def read(prefix: String, facets: Seq[String], total: Int, what: String, residue: Option[Int] = None): Unit = {
     val (q, f) = target(prefix, facets)
+    readQuery(q, f, total, what, residue)
+  }
+
+  private def readQuery(q: String, f: Seq[String], total: Int, what: String, residue: Option[Int] = None): Unit = {
     val ids = ConcurrentHashMap.newKeySet[String]()
     val (rows, failed) = page(q, f, total, None, ids, what)
     if (rows >= total) return
@@ -408,6 +468,12 @@ object PrimoSlicePass {
     * must be before `begins_with` is taken not to be a prefix on the tenant.
     */
   val NotAPrefixFactor = 2
+
+  /** A query for what `q` matches whose title begins with none of `prefixes`.
+    * Primo reads a clause's trailing operator as joining it to the next one.
+    */
+  def withoutPrefixes(q: String, titleField: String, prefixes: Seq[String]): String =
+    (q +: prefixes.map(PrimoIdDiscovery.titleClause(titleField, _))).mkString(",NOT;")
 
   /** Sort orders a slice is paged in when one pass did not read all of it. */
   val OtherOrders: Seq[String] = Seq("title", "author", "date_a", "date_d")

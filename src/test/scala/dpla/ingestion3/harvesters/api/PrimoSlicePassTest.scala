@@ -29,20 +29,28 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
       prefixIsWord: Boolean = false,
       datesIndexed: Boolean = true,
       // every dated record matches every range of years, whatever its date
-      rangesIgnored: Boolean = false
+      rangesIgnored: Boolean = false,
+      // a query of several clauses is an error
+      notRefused: Boolean = false,
+      // only the first clause of a query is applied
+      notIgnored: Boolean = false
   ) {
     val requests = new AtomicInteger(0)
     val asked = new java.util.concurrent.ConcurrentLinkedQueue[String]()
 
     private val Range = """facet_searchcreationdate,(include|exclude),\[(\d+) TO (\d+)\]""".r
 
+    private def clause(r: Rec, c: String): Boolean = c.split(",", 3) match {
+      case Array("title", "begins_with", p) =>
+        if (prefixIsWord) r.title.toLowerCase.split(" ").headOption.contains(p)
+        else r.title.toLowerCase.startsWith(p)
+      case _ => true
+    }
+
     private def matches(r: Rec, q: String, facets: Seq[String]): Boolean = {
-      val byQuery = q.split(",", 3) match {
-        case Array("title", "begins_with", p) =>
-          if (prefixIsWord) r.title.toLowerCase.split(" ").headOption.contains(p)
-          else r.title.toLowerCase.startsWith(p)
-        case _ => true
-      }
+      // `a,NOT;b,NOT;c` is a, and neither b nor c.
+      val first +: others = q.split(",NOT;").toSeq
+      val byQuery = clause(r, first) && (notIgnored || !others.exists(clause(r, _)))
       byQuery && facets.forall {
         case Range(_, _, _) if !datesIndexed => false
         case Range("include", _, _) if rangesIgnored => r.year.isDefined
@@ -55,6 +63,7 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     def search(query: SliceQuery): Try[JValue] = {
       requests.incrementAndGet()
       asked.add(query.q)
+      if (notRefused && query.q.contains(";")) return Failure(new RuntimeException("Code: 400\nMessage: bad query"))
       if (query.offset + query.limit > cap.ceiling && query.limit > 1)
         return Failure(new RuntimeException("Code: 403\nMessage: offset exceeded"))
       val hits = records.filter(matches(_, query.q, query.facets))
@@ -70,6 +79,8 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
           .mkString(",")}]}"""))
     }
   }
+
+  private val noRows: Try[JValue] = Success(parse("""{"info":{"total":0},"docs":[]}"""))
 
   private val cap = Cap(maxOffset = 40, pageLimit = 10) // one query reaches 50 records
 
@@ -166,6 +177,131 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     val longer = (1 to 200).map(i => Rec(f"l$i%04d", s"dam ${words(i % 10)} ${words((i / 10) % 10)} $i", Some(1947)))
     val (read, _, _) = run(exact ++ longer)
     read shouldBe ids(exact ++ longer)
+  }
+
+  // 300 titles under "b", of which 20 go on with "&": Primo drops the "&"
+  // from a query, so they are under no longer prefix.
+  private val plain = (1 to 280).map(i => Rec(f"p$i%04d", s"b${words(i % 10)} ${words((i / 10) % 10)} $i", Some(1947)))
+  private val odd = (1 to 20).map(i => Rec(f"o$i%04d", s"b&b diner, image $i", Some(1947)))
+
+  it should "read titles that go on with punctuation, which no prefix can ask for" in {
+    val (read, result, tenant) = run(plain ++ odd)
+    read shouldBe ids(plain ++ odd)
+    result.complete shouldBe true
+    // The 20 are read by one query for them alone, not by paging all 300.
+    tenant.asked.asScala.count(q => q.startsWith("title,begins_with,b,NOT;")) shouldBe 3
+  }
+
+  it should "read titles that begin with no letter or digit" in {
+    val worded = (1 to 280).map(i => Rec(f"w$i%04d", s"${words(i % 10)} ${words((i / 10) % 10)} $i", None))
+    val quoted = (1 to 20).map(i => Rec(f"q$i%04d", s"“ye olde budget” $i", None))
+    val (read, result, tenant) = run(worded ++ quoted)
+    read shouldBe ids(worded ++ quoted)
+    result.complete shouldBe true
+    tenant.asked.asScala.exists(_.startsWith("any,contains,**,NOT;title,begins_with,a,NOT;")) shouldBe true
+  }
+
+  it should "page the whole slice where the tenant refuses a query with NOT, and say so" in {
+    for (tenant <- Seq(new Tenant(plain ++ odd, cap, notRefused = true), new Tenant(plain ++ odd, cap, notIgnored = true))) {
+      val (_, result, _) = run(plain ++ odd, tenant = Some(tenant))
+      result.shortfalls.exists(_.contains("reached by no next character")) shouldBe true
+    }
+  }
+
+  it should "read a prefix that counted zero both times, in what is left of the slice" in {
+    val quiet = (1 to 20).map(i => Rec(f"q$i%04d", s"bq$i", Some(1947)))
+    // A tenant that always answers zero when "bq" is counted on its own.
+    val deaf = new Tenant(plain ++ quiet, cap) {
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit == 1 && query.q == "title,begins_with,bq") noRows
+        else super.search(query)
+    }
+    val (read, result, _) = run(plain ++ quiet, tenant = Some(deaf))
+    read shouldBe ids(plain ++ quiet)
+    result.complete shouldBe true
+  }
+
+  it should "go on asking with NOT after a slice in which no longer prefix held anything" in {
+    // Every title under "a" goes on with "&", so nothing is cut from it and
+    // the query for what is left would be the slice itself. That says
+    // nothing about whether the tenant narrows by NOT.
+    val allOdd = (1 to 300).map(i => Rec(f"a$i%04d", s"a&a no $i", Some(1947)))
+    val (read, _, tenant) = run(allOdd ++ plain ++ odd, workers = 1)
+    ids(plain ++ odd).subsetOf(read) shouldBe true
+    tenant.asked.asScala.exists(isLeftOf("b")) shouldBe true
+  }
+
+  // One title under "ab" and 299 that go on with "&". With one worker,
+  // what is left of "a" is read before what is left of "b", so that a wrong
+  // conclusion drawn from "a" shows in how "b" is then read.
+  private val grown =
+    Rec("g0000", "able car", Some(1947)) +: (1 to 299).map(i => Rec(f"g$i%04d", s"a&a no $i", Some(1947)))
+
+  private def isLeftOf(prefix: String)(q: String): Boolean = q.startsWith(s"title,begins_with,$prefix,NOT;")
+
+  /** Where in the order of requests the first query for what is left of a
+    * prefix came; -1 if there was none.
+    */
+  private def firstLeftOf(tenant: Tenant, prefix: String): Int =
+    tenant.asked.asScala.toSeq.indexWhere(isLeftOf(prefix))
+
+  it should "not take a slice that grew for a tenant that ignores NOT" in {
+    // The slice is counted a record short the first time, as if one arrived
+    // afterwards, so what is left of it comes to as many rows as the slice
+    // was counted at.
+    val records = grown ++ plain ++ odd
+    val growing = new Tenant(records, cap) {
+      private val counted = new AtomicBoolean(false)
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit == 1 && query.q == "title,begins_with,a" && counted.compareAndSet(false, true))
+          Success(parse("""{"info":{"total":299},"docs":[]}"""))
+        else super.search(query)
+    }
+    val (read, _, tenant) = run(records, tenant = Some(growing), workers = 1)
+    ids(plain ++ odd).subsetOf(read) shouldBe true
+    tenant.asked.asScala.count(isLeftOf("a")) should be > 1
+    firstLeftOf(tenant, "b") should be > firstLeftOf(tenant, "a")
+  }
+
+  it should "ask for what is left of a slice even when it counts zero, and say so if nothing comes" in {
+    def isLeft(query: SliceQuery) = isLeftOf("b")(query.q)
+    // The count of what is left is always zero, but the rows are there.
+    val miscounting = new Tenant(plain ++ odd, cap) {
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit == 1 && isLeft(query)) noRows else super.search(query)
+    }
+    val (read, result, _) = run(plain ++ odd, tenant = Some(miscounting))
+    read shouldBe ids(plain ++ odd)
+    result.complete shouldBe true
+    // Nothing comes at all: the 20 rows the parts fall short by are reported.
+    val silent = new Tenant(plain ++ odd, cap) {
+      override def search(query: SliceQuery): Try[JValue] =
+        if (isLeft(query)) noRows else super.search(query)
+    }
+    val (_, short, _) = run(plain ++ odd, tenant = Some(silent))
+    short.shortfalls.exists(_.contains("counted zero twice where the parts fall 20 row(s) short")) shouldBe true
+  }
+
+  it should "not take a slice that counted zero for a tenant that ignores NOT" in {
+    val records = grown ++ plain ++ odd
+    // "a" counts 299 at first, as if a record arrived afterwards, and then
+    // zero both times it is counted again.
+    class Flaky extends Tenant(records, cap) {
+      val counts = new AtomicInteger(0)
+      // how many requests had been made when "a" was last counted
+      @volatile var lastCountedAt = -1
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit == 1 && query.q == "title,begins_with,a") {
+          lastCountedAt = asked.size
+          if (counts.incrementAndGet() == 1) Success(parse("""{"info":{"total":299},"docs":[]}""")) else noRows
+        } else super.search(query)
+    }
+    val flaky = new Flaky
+    val (read, _, _) = run(records, tenant = Some(flaky), workers = 1)
+    ids(plain ++ odd).subsetOf(read) shouldBe true
+    // Both recounts come before "b" is asked.
+    flaky.counts.get() shouldBe 3
+    firstLeftOf(flaky, "b") should be >= flaky.lastCountedAt
   }
 
   it should "cut by title alone when dates do not account for the set" in {
@@ -283,7 +419,7 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
       private val counted = ConcurrentHashMap.newKeySet[String]()
       override def search(query: SliceQuery): Try[JValue] =
         if (query.limit == 1 && query.q.startsWith("title,begins_with,r") && counted.add(query.q))
-          Success(parse("""{"info":{"total":0},"docs":[]}"""))
+          noRows
         else super.search(query)
     }
     val (read, result, _) = run(records, tenant = Some(flaky))
@@ -298,7 +434,7 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
       private val zeroed = new AtomicBoolean(false)
       override def search(query: SliceQuery): Try[JValue] =
         if (query.limit == 1 && query.q == "title,begins_with,a" && zeroed.compareAndSet(false, true))
-          Success(parse("""{"info":{"total":0},"docs":[]}"""))
+          noRows
         else super.search(query)
     }
     val (read, result, _) = run(records, tenant = Some(flaky))
