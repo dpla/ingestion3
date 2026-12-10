@@ -31,9 +31,8 @@ import org.json4s.JsonDSL._
   *
   *   - `dataProvider`. Classic had the contributing institution in `lds03`
   *     ("Emery County (UT) Archives"). VE has no such field. MWDL now names
-  *     the record's source instead, by a code whose labels are not yet
-  *     filled in: EVERY RECORD FAILS MAPPING until they are. See
-  *     [[dataProvider]] and [[MwdlMapping.dataProviders]].
+  *     the record's source instead, which is the hosting repository
+  *     ("Southern Utah University Digital Collections"). See [[dataProvider]].
   *   - `type`. Primo says only "other" for a quarter to a half of each source's
   *     records, and it is passed on as given. A type is not inferred from the
   *     file's media type, which says how an item was scanned, not what it is.
@@ -199,8 +198,8 @@ class MwdlMapping
   override def dplaUri(data: Document[JValue]): ZeroToOne[URI] =
     mintDplaItemUri(data)
 
-  /** The labels [[dataProvider]] reads; a test substitutes filled-in ones. */
-  protected def dataProviderLabels: Map[String, Option[String]] =
+  /** The labels [[dataProvider]] reads; a test substitutes others. */
+  protected def dataProviderLabels: Map[String, String] =
     MwdlMapping.dataProviders
 
   /** The institution MWDL names for the record's source: the label MWDL's own
@@ -214,13 +213,13 @@ class MwdlMapping
     * carries: `publisher` sometimes has it, but is free text and often someone
     * else.
     *
-    * A record whose code has no label yet, or is not in the table, gets no
-    * data provider and FAILS MAPPING for want of a required field. That is
-    * the intent: it is not published under a code or a guessed name.
+    * A record whose code is not in the table gets no data provider and
+    * FAILS MAPPING for want of a required field. That is the intent: it is
+    * not published under a code or a guessed name.
     */
   override def dataProvider(data: Document[JValue]): ZeroToMany[EdmAgent] =
     display(data, "source").headOption
-      .flatMap(code => dataProviderLabels.get(code.trim).flatten)
+      .flatMap(code => dataProviderLabels.get(code.trim))
       .map(nameOnlyAgent)
       .toSeq
 
@@ -320,23 +319,27 @@ class MwdlMapping
 object MwdlMapping {
 
   /** The name MWDL's site shows for each `pnx.display.source` code, which is
-    * the record's data provider. These are the ten codes in MWDL's view in
-    * December 2026.
+    * the record's data provider.
     *
-    * PLACEHOLDERS: every label is `None` until MWDL supplies its list, and a
-    * record whose label is `None` fails mapping. Fill each in exactly as MWDL
-    * gives it.
+    * These are MWDL's own labels, as its Primo interface publishes them
+    * (`fulldisplay.datasource.<code>` in the view's label table, read in
+    * December 2026), spelled as given. For the ten codes the view's records
+    * carry, the label is also what follows "Display resource from" on every
+    * record's link, on all 2.1 million links compared. The last two codes
+    * are in MWDL's table but on no record in the view at present.
     */
-  val dataProviders: Map[String, Option[String]] = Map(
-    "DIGCOLL_UUU_11" -> None,
-    "DIGCOLL_BYU_12" -> None,
-    "DIGCOLL_SUU_13" -> None,
-    "DIGCOLL_UNL_14" -> None,
-    "DIGCOLL_UNR_15" -> None,
-    "DIGCOLL_WSU_18" -> None,
-    "DIGCOLL_UVU_19" -> None,
-    "DIGCOLL_BYU_25" -> None,
-    "DIGCOLL_OCA_30" -> None,
-    "DIGCOLL_OCA_30_UU" -> None
+  val dataProviders: Map[String, String] = Map(
+    "DIGCOLL_UUU_11" -> "University of Utah J. Willard Marriott Digital Library",
+    "DIGCOLL_BYU_12" -> "Brigham Young University Digital Collections",
+    "DIGCOLL_SUU_13" -> "Southern Utah University Digital Collections",
+    "DIGCOLL_UNL_14" -> "University of Nevada, Las Vegas Digital Collections",
+    "DIGCOLL_UNR_15" -> "University of Nevada, Reno Digital Collections",
+    "DIGCOLL_WSU_18" -> "Weber State University Stewart Library Digital Collections",
+    "DIGCOLL_UVU_19" -> "Utah Valley University Digital Archives",
+    "DIGCOLL_BYU_25" -> "Brigham Young University Finding Aids",
+    "DIGCOLL_OCA_30" -> "Utah State University Finding Aids",
+    "DIGCOLL_OCA_30_UU" -> "University of Utah Finding Aids",
+    "DIGCOLL_USU_16" -> "Utah State University Digital History Collections",
+    "DIGCOLL_ORE_47" -> "Oregon Digital"
   )
 }

@@ -32,6 +32,16 @@ class MwdlMappingTest extends AnyFlatSpec {
       )
     )
 
+  private val profile = new dpla.ingestion3.profiles.MwdlProfile()
+
+  /** The fields the whole mapping reports an error on, for a record. */
+  private def errorFields(record: Document[JValue]): Seq[String] =
+    profile
+      .mapOreAggregation(compact(render(record.get)))
+      .messages
+      .filter(_.level == "error")
+      .map(_.field)
+
   private val unlv = record("unlv")
   private val suu = record("suu")
   private val byu = record("byu")
@@ -289,50 +299,45 @@ class MwdlMappingTest extends AnyFlatSpec {
     )
   }
 
-  /** The mapping as it will be once MWDL's labels are filled in. */
-  private val labelled = new MwdlMapping {
-    override protected def dataProviderLabels: Map[String, Option[String]] = Map(
-      "DIGCOLL_SUU_13" -> Some("Southern Utah University Digital Collections"),
-      "DIGCOLL_UNL_14" -> None,
-      "DIGCOLL_UUU_11" -> Some("University of Oregon Libraries")
+  it should "map the data provider from MWDL's label for the record's source code" in {
+    assert(
+      extractor.dataProvider(suu) ===
+        Seq(nameOnlyAgent("Southern Utah University Digital Collections"))
+    )
+    assert(
+      extractor.dataProvider(utah) ===
+        Seq(nameOnlyAgent("University of Utah J. Willard Marriott Digital Library"))
     )
   }
 
-  it should "map the data provider from the label for the record's source code" in
-    assert(
-      labelled.dataProvider(suu) ===
-        Seq(nameOnlyAgent("Southern Utah University Digital Collections"))
-    )
+  it should "map every fixture record without an error" in
+    published.foreach { case (name, _, _) =>
+      assert(errorFields(record(name)) === Seq(), name)
+    }
 
-  it should "map no data provider for a source code with no label, or not in the table" in {
-    assert(labelled.dataProvider(unlv) === Seq())
-    assert(labelled.dataProvider(reno) === Seq())
-    assert(labelled.dataProvider(withDisplay("title", "no source")) === Seq())
+  // The label is also on each record's own link, after "Display resource from".
+  it should "name every record's source as the record's own link does" in
+    published.foreach { case (name, _, _) =>
+      val linkLabels = (record(name).get \ "delivery" \ "link" \ "displayLabel").children.map(_.values.toString)
+      val named = extractor.dataProvider(record(name)).flatMap(_.name)
+      assert(named.size === 1, name)
+      assert(linkLabels.contains("Display resource from " + named.head), name)
+    }
+
+  it should "map no data provider for a source code that is not in the table, or a record with none" in {
+    val unknown = withDisplay("source", "DIGCOLL_XXX_99")
+    assert(extractor.dataProvider(unknown) === Seq())
+    assert(extractor.dataProvider(withDisplay("title", "no source")) === Seq())
+    assert(errorFields(unknown).contains("dataProvider"))
   }
 
   it should "tag a Northwest Digital Heritage data provider, and no other" in {
-    assert(labelled.tags(utah) === Seq(URI("nwdh")))
-    assert(labelled.tags(suu) === Seq())
-  }
-
-  it should "have a place for the label of every source code in the records" in
-    published.foreach { case (name, _, _) =>
-      val code = (record(name).get \ "pnx" \ "display" \ "source")(0).values.toString
-      assert(MwdlMapping.dataProviders.contains(code), code)
+    val oregon = new MwdlMapping {
+      override protected def dataProviderLabels: Map[String, String] =
+        Map("DIGCOLL_UUU_11" -> "University of Oregon Libraries")
     }
-
-  // Until MWDL's labels are filled in, no record has a data provider.
-  it should "map no data provider while the labels are placeholders" in {
-    assert(extractor.dataProvider(suu) === Seq())
-    assert(extractor.dataProvider(unlv) === Seq())
-  }
-
-  it should "fail every record for want of a data provider" in {
-    val mapped = new dpla.ingestion3.profiles.MwdlProfile()
-      .mapOreAggregation(compact(render(suu.get)))
-    assert(
-      mapped.messages.exists(m => m.level == "error" && m.field == "dataProvider")
-    )
+    assert(oregon.tags(utah) === Seq(URI("nwdh")))
+    assert(extractor.tags(utah) === Seq())
   }
 
   it should "link to the record's own page" in {
