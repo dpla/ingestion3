@@ -39,13 +39,11 @@ import org.json4s.JsonDSL._
   *   - The IIIF manifest (`lln02`). The records give none, and none is
   *     constructed.
   *
-  *   - Period (`lds09`). VE merges it with the place into one `coverage`
-  *     field, and it is left unmapped, pending MWDL. The place, which was
-  *     `lds08`, is now mapped from `lds02`: see [[place]].
-  *
   * WHAT MOVED: Classic's own fields for the rights URI (`lds13`) and extent
   * (`lds05`) are gone, but their values still arrive, inside `rights` and
-  * `format`. See [[edmRights]] and [[extent]].
+  * `format`. See [[edmRights]] and [[extent]]. The place (`lds08`) and the
+  * period (`lds09`) are now in `lds02` and `lds05`, which MWDL fills for
+  * DPLA: see [[place]] and [[temporal]].
   */
 class MwdlMapping
     extends JsonMapping
@@ -150,21 +148,73 @@ class MwdlMapping
       .distinct
       .map(nameOnlyConcept)
 
-  /** The place, which MWDL writes to `lds02` for DPLA (Teresa Hebron,
-    * December 2026): "Ogden, Weber County, Utah, United States". A record
-    * MWDL has not yet written it to has no place.
+  /** The places, which MWDL writes to `lds02` for DPLA (Teresa Hebron,
+    * December 2026). Each source writes them its own way:
     *
-    * It is not read from `coverage`, where the same place sits beside the
+    *   - "Ogden, Weber County, Utah, United States, http://sws.geonames.org/11788968, 41.22809, -111.96766"
+    *   - "Farmington, Davis, Utah, United States https://www.geonames.org/5774662/farmington.html"
+    *   - "Brigham City (Utah); Tremonton (Utah)"
+    *   - "40.76078, -111.89105"
+    *
+    * A value is split at semicolons, as Classic's `lds08` was. In each part,
+    * a link ends a place: what precedes it is the name, the link is the
+    * place's `exactMatch`, and a latitude and longitude after it are the
+    * coordinates. A part that is only a latitude and longitude is a place
+    * with coordinates and no name. Anything else is a name, as given: that
+    * includes a lone number, where a source gives the latitude and the
+    * longitude as two values, since which is which is not said.
+    *
+    * UVU writes some values with no-break spaces, which are read as spaces.
+    *
+    * A value written as DCMI Box or Point ("northlimit=42.2; eastlimit=-110;
+    * ...") is one place and is not split.
+    *
+    * They are not read from `coverage`, where the same places sit beside the
     * period and, for BYU, a note that the item is an electronic reproduction,
-    * with nothing to say which value is which: "Provo (Utah)" and "McDonald
-    * Era 1945-1949" are side by side.
+    * with nothing to say which value is which.
     */
   override def place(data: Document[JValue]): ZeroToMany[DplaPlace] =
-    display(data, "lds02").map(_.trim).filter(_.nonEmpty).distinct.map(nameOnlyPlace)
+    display(data, "lds02")
+      .map(_.replace('\u00a0', ' '))
+      .flatMap(value =>
+        if (dcmiEncoded.findFirstIn(value).isDefined) Seq(value.trim)
+        else value.splitAtDelimiter(";").toSeq
+      )
+      .flatMap(placesIn)
+      .distinct
 
-  // temporal is deliberately unmapped, for that reason: rather than guess
-  // which `coverage` value is the period, it waits until MWDL gives the
-  // period a field of its own too.
+  /** The places one part of an `lds02` value names: see [[place]]. */
+  private def placesIn(part: String): Seq[DplaPlace] = {
+    def named(text: String): Option[String] =
+      Some(placeEdges.replaceAllIn(text, "")).filter(_.nonEmpty)
+
+    part match {
+      case coordinatesOnly(lat, long) =>
+        Seq(DplaPlace(coordinates = Some(s"$lat, $long")))
+      case _ =>
+        val links = linkedPlace.findAllMatchIn(part).toSeq
+        val linked = links.map(link =>
+          DplaPlace(
+            name = named(link.group(1)),
+            coordinates = Option(link.group(3)).map(lat => s"$lat, ${link.group(4)}"),
+            exactMatch = Seq(URI(link.group(2)))
+          )
+        )
+        val rest = named(part.substring(links.lastOption.fold(0)(_.end)))
+        linked ++ rest.map(nameOnlyPlace)
+    }
+  }
+
+  /** The periods, which MWDL writes to `lds05` for DPLA (Teresa Hebron,
+    * December 2026): "1973", "Brimhall Era 1904-1921;", "1923-1928;
+    * 1945-1958". A value is split at semicolons and each part is a period, as
+    * given. Like the places, they are not read from `coverage`.
+    */
+  override def temporal(data: Document[JValue]): ZeroToMany[EdmTimeSpan] =
+    display(data, "lds05")
+      .flatMap(_.splitAtDelimiter(";"))
+      .distinct
+      .map(stringOnlyTimeSpan)
 
   // publisher is deliberately unmapped, as it was for Classic. `display.publisher`
   // is almost always the holding repository under one of several spellings
@@ -306,6 +356,15 @@ class MwdlMapping
     display(data, "rights").map(_.trim).filter(_.nonEmpty)
 
   private val languageCode = "[A-Za-z]{3}".r
+  private val decimal = """-?\d{1,3}\.\d+"""
+  private val dcmiEncoded = """\b[a-z]+limit=|\b(?:north|east)=""".r
+  // "40.76078, -111.89105", and with a space or a slash for the comma.
+  private val coordinatesOnly = s"""\\s*($decimal)\\s*[,/\\s]\\s*($decimal)[\\s,]*""".r
+  // What precedes a link, the link, and the latitude and longitude after it
+  // where there are both.
+  private val linkedPlace =
+    s"""(?s)(.*?)(https?://[^\\s,;]+)(?:[\\s,]+($decimal)\\s*,\\s*($decimal))?""".r
+  private val placeEdges = """^[\s,]+|[\s,]+$""".r
   private val trailingPunctuation = "[.,;:)\\]]+$".r
   private val rightsUriInText =
     """https?://(?:www\.)?(?:rightsstatements\.org|creativecommons\.org)/[^\s"<>]+""".r
@@ -321,12 +380,19 @@ object MwdlMapping {
   /** The name MWDL's site shows for each `pnx.display.source` code, which is
     * the record's data provider.
     *
-    * These are MWDL's own labels, as its Primo interface publishes them
-    * (`fulldisplay.datasource.<code>` in the view's label table, read in
-    * December 2026), spelled as given. For the ten codes the view's records
-    * carry, the label is also what follows "Display resource from" on every
-    * record's link, on all 2.1 million links compared. The last two codes
-    * are in MWDL's table but on no record in the view at present.
+    * This is MWDL's list, code and label, as Teresa Hebron sent it in
+    * December 2026. It has to be kept in step with MWDL: a record whose code
+    * is not here fails mapping. Each label is also what follows "Display
+    * resource from" on every record's link, on all 2.1 million links compared.
+    *
+    * Oregon Digital and Utah State are on no record in the view at present;
+    * MWDL expects to harvest them again.
+    *
+    * MWDL's three finding-aid sources are left out on purpose: MWDL does not
+    * want them in DPLA (they were kept out of the Classic feed), so their
+    * records -- `DIGCOLL_BYU_25`, `DIGCOLL_OCA_30` (which MWDL's list calls
+    * `DIGCOLL_OCA_30_USU`) and `DIGCOLL_OCA_30_UU`, all of type "collection"
+    * -- fail mapping here.
     */
   val dataProviders: Map[String, String] = Map(
     "DIGCOLL_UUU_11" -> "University of Utah J. Willard Marriott Digital Library",
@@ -334,12 +400,9 @@ object MwdlMapping {
     "DIGCOLL_SUU_13" -> "Southern Utah University Digital Collections",
     "DIGCOLL_UNL_14" -> "University of Nevada, Las Vegas Digital Collections",
     "DIGCOLL_UNR_15" -> "University of Nevada, Reno Digital Collections",
+    "DIGCOLL_USU_16" -> "Utah State University Digital History Collections",
     "DIGCOLL_WSU_18" -> "Weber State University Stewart Library Digital Collections",
     "DIGCOLL_UVU_19" -> "Utah Valley University Digital Archives",
-    "DIGCOLL_BYU_25" -> "Brigham Young University Finding Aids",
-    "DIGCOLL_OCA_30" -> "Utah State University Finding Aids",
-    "DIGCOLL_OCA_30_UU" -> "University of Utah Finding Aids",
-    "DIGCOLL_USU_16" -> "Utah State University Digital History Collections",
     "DIGCOLL_ORE_47" -> "Oregon Digital"
   )
 }

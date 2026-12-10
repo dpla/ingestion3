@@ -204,12 +204,124 @@ class MwdlMappingTest extends AnyFlatSpec {
     )
   }
 
-  it should "map the place from lds02" in {
-    val ogden = withDisplay("lds02", "Ogden, Weber County, Utah, United States")
+  private def places(values: String*) = extractor.place(withDisplay("lds02", values: _*))
+
+  it should "map a place's name, link and coordinates from lds02" in {
     assert(
-      extractor.place(ogden) === Seq(nameOnlyPlace("Ogden, Weber County, Utah, United States"))
+      places(
+        "Ogden, Weber County, Utah, United States, http://sws.geonames.org/11788968, 41.22809, -111.96766"
+      ) === Seq(
+        DplaPlace(
+          name = Some("Ogden, Weber County, Utah, United States"),
+          coordinates = Some("41.22809, -111.96766"),
+          exactMatch = Seq(URI("http://sws.geonames.org/11788968"))
+        )
+      )
     )
-    assert(extractor.temporal(ogden) === Seq())
+    // UVU ends the link with a slash and the value with a comma.
+    assert(
+      places("Utah, United States, https://sws.geonames.org/5549030/, 39.25024, -111.75103,") === Seq(
+        DplaPlace(
+          name = Some("Utah, United States"),
+          coordinates = Some("39.25024, -111.75103"),
+          exactMatch = Seq(URI("https://sws.geonames.org/5549030/"))
+        )
+      )
+    )
+    // UVU writes some with no-break spaces.
+    assert(
+      places(
+        "Mapleton,\u00a0Utah\u00a0County, http://sws.geonames.org/5777915/mapleton,\u00a040.13023,\u00a0-111.57853"
+      ) === Seq(
+        DplaPlace(
+          name = Some("Mapleton, Utah County"),
+          coordinates = Some("40.13023, -111.57853"),
+          exactMatch = Seq(URI("http://sws.geonames.org/5777915/mapleton"))
+        )
+      )
+    )
+    // Utah gives a link with no comma before it and no coordinates.
+    assert(
+      places(
+        "Farmington, Davis, Utah, United States https://www.geonames.org/5774662/farmington.html"
+      ) === Seq(
+        DplaPlace(
+          name = Some("Farmington, Davis, Utah, United States"),
+          exactMatch = Seq(URI("https://www.geonames.org/5774662/farmington.html"))
+        )
+      )
+    )
+  }
+
+  it should "map a place with no link by its name, as given" in {
+    assert(places("Las Vegas", "Sparks (Nev.)") === Seq("Las Vegas", "Sparks (Nev.)").map(nameOnlyPlace))
+    assert(places("121 Vesta St., Reno, NV") === Seq(nameOnlyPlace("121 Vesta St., Reno, NV")))
+    assert(places("Las Vegas", " Las Vegas ", "") === Seq(nameOnlyPlace("Las Vegas")))
+  }
+
+  it should "split the places of one lds02 value" in {
+    assert(
+      places("Brigham City (Utah); Tremonton (Utah)", "Nauvoo (Ill.);") ===
+        Seq("Brigham City (Utah)", "Tremonton (Utah)", "Nauvoo (Ill.)").map(nameOnlyPlace)
+    )
+    // With a link each, divided by a semicolon or by nothing but a space.
+    val provo = DplaPlace(
+      name = Some("Provo, Utah County, Utah, United States"),
+      exactMatch = Seq(URI("http://sws.geonames.org/5780026"))
+    )
+    val lindon = DplaPlace(
+      name = Some("Lindon, Utah, Utah, United States"),
+      exactMatch = Seq(URI("https://www.geonames.org/5777332/lindon.html"))
+    )
+    assert(
+      places(
+        "Provo, Utah County, Utah, United States, http://sws.geonames.org/5780026; Lindon, Utah, Utah, United States https://www.geonames.org/5777332/lindon.html"
+      ) === Seq(provo, lindon)
+    )
+    assert(
+      places(
+        "Lindon, Utah, Utah, United States https://www.geonames.org/5777332/lindon.html Provo, Utah County, Utah, United States, http://sws.geonames.org/5780026 Ogden"
+      ) === Seq(lindon, provo, nameOnlyPlace("Ogden"))
+    )
+  }
+
+  it should "map coordinates given with no name or link, and a link given with no name" in {
+    assert(places("40.76078, -111.89105") === Seq(DplaPlace(coordinates = Some("40.76078, -111.89105"))))
+    // Utah also writes the pair with a space or a slash; all are reported alike.
+    Seq("40.76078 -111.89105", "40.76078 / -111.89105", "40.76078, -111.89105;").foreach { pair =>
+      assert(places(pair) === Seq(DplaPlace(coordinates = Some("40.76078, -111.89105"))), pair)
+    }
+    // Half a pair is not coordinates.
+    assert(places("37.262222", "-110.159639") === Seq("37.262222", "-110.159639").map(nameOnlyPlace))
+    // UVU sometimes divides the name from its link with a semicolon.
+    assert(
+      places(
+        "Orem, Utah County, Utah United States; http://sws.geonames.org/5779334/, 40.2969, -111.69465;"
+      ) === Seq(
+        nameOnlyPlace("Orem, Utah County, Utah United States"),
+        DplaPlace(
+          coordinates = Some("40.2969, -111.69465"),
+          exactMatch = Seq(URI("http://sws.geonames.org/5779334/"))
+        )
+      )
+    )
+  }
+
+  it should "keep a DCMI Box as one place" in {
+    val box = "northlimit=42.2; eastlimit=-110; southlimit=32.2; westlimit=-126"
+    assert(places(box) === Seq(nameOnlyPlace(box)))
+  }
+
+  it should "map the periods from lds05" in {
+    def periods(values: String*) = extractor.temporal(withDisplay("lds05", values: _*))
+    assert(periods("1973") === Seq(stringOnlyTimeSpan("1973")))
+    assert(
+      periods("1923-1928; 1945-1958", "Brimhall Era 1904-1921;", "2020s (2020 - 2029)") ===
+        Seq("1923-1928", "1945-1958", "Brimhall Era 1904-1921", "2020s (2020 - 2029)")
+          .map(stringOnlyTimeSpan)
+    )
+    assert(extractor.place(withDisplay("lds05", "1973")) === Seq())
+    assert(extractor.temporal(withDisplay("lds02", "Ogden")) === Seq())
   }
 
   // Deliberate: coverage mixes places and periods and does not say which is
@@ -323,6 +435,18 @@ class MwdlMappingTest extends AnyFlatSpec {
       assert(named.size === 1, name)
       assert(linkLabels.contains("Display resource from " + named.head), name)
     }
+
+  it should "leave out MWDL's finding-aid sources, and hold one it expects back" in {
+    Seq("DIGCOLL_BYU_25", "DIGCOLL_OCA_30", "DIGCOLL_OCA_30_USU", "DIGCOLL_OCA_30_UU").foreach { code =>
+      val findingAid = withDisplay("source", code)
+      assert(extractor.dataProvider(findingAid) === Seq(), code)
+      assert(errorFields(findingAid).contains("dataProvider"), code)
+    }
+    assert(
+      extractor.dataProvider(withDisplay("source", "DIGCOLL_ORE_47")) ===
+        Seq(nameOnlyAgent("Oregon Digital"))
+    )
+  }
 
   it should "map no data provider for a source code that is not in the table, or a record with none" in {
     val unknown = withDisplay("source", "DIGCOLL_XXX_99")
