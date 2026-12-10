@@ -6,6 +6,7 @@ import dpla.ingestion3.enrichments.normalizations.filters.{
   ExtentIdentificationList,
   FormatTypeValuesBlockList
 }
+import dpla.ingestion3.enrichments.TaggingUtils._
 import dpla.ingestion3.mappers.utils.{
   Document,
   JsonExtractor,
@@ -29,9 +30,10 @@ import org.json4s.JsonDSL._
   * WHAT DID NOT CARRY OVER:
   *
   *   - `dataProvider`. Classic had the contributing institution in `lds03`
-  *     ("Emery County (UT) Archives"). VE has no such field, and it is left
-  *     unmapped: EVERY RECORD FAILS MAPPING until MWDL says where the value
-  *     now lives. See [[dataProvider]].
+  *     ("Emery County (UT) Archives"). VE has no such field. MWDL now names
+  *     the record's source instead, by a code whose labels are not yet
+  *     filled in: EVERY RECORD FAILS MAPPING until they are. See
+  *     [[dataProvider]] and [[MwdlMapping.dataProviders]].
   *   - `type`. Primo says only "other" for a quarter to a half of each source's
   *     records, and it is passed on as given. A type is not inferred from the
   *     file's media type, which says how an item was scanned, not what it is.
@@ -197,22 +199,36 @@ class MwdlMapping
   override def dplaUri(data: Document[JValue]): ZeroToOne[URI] =
     mintDplaItemUri(data)
 
-  /** Deliberately unmapped, so every record fails mapping for want of a
-    * required field until MWDL supplies the value.
+  /** The labels [[dataProvider]] reads; a test substitutes filled-in ones. */
+  protected def dataProviderLabels: Map[String, Option[String]] =
+    MwdlMapping.dataProviders
+
+  /** The institution MWDL names for the record's source: the label MWDL's own
+    * site shows for the code in `pnx.display.source` ("DIGCOLL_SUU_13" is
+    * shown as "Southern Utah University Digital Collections"). MWDL said to
+    * map it from there (Teresa Hebron, December 2026); the record carries the
+    * code only, so the labels are kept in [[MwdlMapping.dataProviders]].
     *
-    * Classic named the contributing institution in `lds03` ("Emery County (UT)
-    * Archives", "Brigham Young University-Idaho"). No VE field carries it. The
-    * nearest things are the label on the record's link ("Display resource from
-    * Southern Utah University Digital Collections"), which names only the
-    * hosting repository, and `publisher`, which is free text and often someone
-    * else. Publishing under either would present MWDL's partners under the
-    * wrong name, so nothing is published until MWDL exposes the institution.
+    * This names the hosting repository. Classic named the contributing
+    * institution, in `lds03` ("Emery County (UT) Archives"), which no VE field
+    * carries: `publisher` sometimes has it, but is free text and often someone
+    * else.
     *
-    * The Northwest Digital Heritage tag, which Classic's mapping set from this
-    * name (`applyNwdhTags`), has to come back with it.
+    * A record whose code has no label yet, or is not in the table, gets no
+    * data provider and FAILS MAPPING for want of a required field. That is
+    * the intent: it is not published under a code or a guessed name.
     */
   override def dataProvider(data: Document[JValue]): ZeroToMany[EdmAgent] =
-    Seq()
+    display(data, "source").headOption
+      .flatMap(code => dataProviderLabels.get(code.trim).flatten)
+      .map(nameOnlyAgent)
+      .toSeq
+
+  /** The Northwest Digital Heritage tag, set from the data provider's name as
+    * it was for Classic.
+    */
+  override def tags(data: Document[JValue]): ZeroToMany[URI] =
+    dataProvider(data).flatMap(_.name).flatMap(_.applyNwdhTags)
 
   /** The rightsstatements.org or Creative Commons URI a rights statement
     * gives, whether it is the whole value or sits inside the sentence ("In
@@ -298,5 +314,29 @@ class MwdlMapping
   def agent: EdmAgent = EdmAgent(
     name = Some("Mountain West Digital Library"),
     uri = Some(URI("http://dp.la/api/contributor/mwdl"))
+  )
+}
+
+object MwdlMapping {
+
+  /** The name MWDL's site shows for each `pnx.display.source` code, which is
+    * the record's data provider. These are the ten codes in MWDL's view in
+    * December 2026.
+    *
+    * PLACEHOLDERS: every label is `None` until MWDL supplies its list, and a
+    * record whose label is `None` fails mapping. Fill each in exactly as MWDL
+    * gives it.
+    */
+  val dataProviders: Map[String, Option[String]] = Map(
+    "DIGCOLL_UUU_11" -> None,
+    "DIGCOLL_BYU_12" -> None,
+    "DIGCOLL_SUU_13" -> None,
+    "DIGCOLL_UNL_14" -> None,
+    "DIGCOLL_UNR_15" -> None,
+    "DIGCOLL_WSU_18" -> None,
+    "DIGCOLL_UVU_19" -> None,
+    "DIGCOLL_BYU_25" -> None,
+    "DIGCOLL_OCA_30" -> None,
+    "DIGCOLL_OCA_30_UU" -> None
   )
 }

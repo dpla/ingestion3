@@ -289,9 +289,40 @@ class MwdlMappingTest extends AnyFlatSpec {
     )
   }
 
-  // Deliberate: no VE field names the contributing institution, and the
-  // hosting repository's name is not published in its place.
-  it should "map no data provider" in {
+  /** The mapping as it will be once MWDL's labels are filled in. */
+  private val labelled = new MwdlMapping {
+    override protected def dataProviderLabels: Map[String, Option[String]] = Map(
+      "DIGCOLL_SUU_13" -> Some("Southern Utah University Digital Collections"),
+      "DIGCOLL_UNL_14" -> None,
+      "DIGCOLL_UUU_11" -> Some("University of Oregon Libraries")
+    )
+  }
+
+  it should "map the data provider from the label for the record's source code" in
+    assert(
+      labelled.dataProvider(suu) ===
+        Seq(nameOnlyAgent("Southern Utah University Digital Collections"))
+    )
+
+  it should "map no data provider for a source code with no label, or not in the table" in {
+    assert(labelled.dataProvider(unlv) === Seq())
+    assert(labelled.dataProvider(reno) === Seq())
+    assert(labelled.dataProvider(withDisplay("title", "no source")) === Seq())
+  }
+
+  it should "tag a Northwest Digital Heritage data provider, and no other" in {
+    assert(labelled.tags(utah) === Seq(URI("nwdh")))
+    assert(labelled.tags(suu) === Seq())
+  }
+
+  it should "have a place for the label of every source code in the records" in
+    published.foreach { case (name, _, _) =>
+      val code = (record(name).get \ "pnx" \ "display" \ "source")(0).values.toString
+      assert(MwdlMapping.dataProviders.contains(code), code)
+    }
+
+  // Until MWDL's labels are filled in, no record has a data provider.
+  it should "map no data provider while the labels are placeholders" in {
     assert(extractor.dataProvider(suu) === Seq())
     assert(extractor.dataProvider(unlv) === Seq())
   }
