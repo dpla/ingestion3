@@ -222,20 +222,28 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
   }
 
   it should "go on asking with NOT after a slice in which no longer prefix held anything" in {
-    // Every title under "c" goes on with "&", so nothing is cut from it and
+    // Every title under "a" goes on with "&", so nothing is cut from it and
     // the query for what is left would be the slice itself. That says
     // nothing about whether the tenant narrows by NOT.
-    val allOdd = (1 to 300).map(i => Rec(f"c$i%04d", s"c&c no $i", Some(1946)))
+    val allOdd = (1 to 300).map(i => Rec(f"a$i%04d", s"a&a no $i", Some(1947)))
     val (read, _, tenant) = run(allOdd ++ plain ++ odd, workers = 1)
     ids(plain ++ odd).subsetOf(read) shouldBe true
     tenant.asked.asScala.exists(isLeftOf("b")) shouldBe true
   }
 
-  // One title under "ca" and 299 that go on with "&".
+  // One title under "ab" and 299 that go on with "&". With one worker,
+  // what is left of "a" is read before what is left of "b", so that a wrong
+  // conclusion drawn from "a" shows in how "b" is then read.
   private val grown =
-    Rec("g0000", "cable car", Some(1947)) +: (1 to 299).map(i => Rec(f"g$i%04d", s"c&c no $i", Some(1947)))
+    Rec("g0000", "able car", Some(1947)) +: (1 to 299).map(i => Rec(f"g$i%04d", s"a&a no $i", Some(1947)))
 
   private def isLeftOf(prefix: String)(q: String): Boolean = q.startsWith(s"title,begins_with,$prefix,NOT;")
+
+  /** Where in the order of requests the first query for what is left of a
+    * prefix came; -1 if there was none.
+    */
+  private def firstLeftOf(tenant: Tenant, prefix: String): Int =
+    tenant.asked.asScala.toSeq.indexWhere(isLeftOf(prefix))
 
   it should "not take a slice that grew for a tenant that ignores NOT" in {
     // The slice is counted a record short the first time, as if one arrived
@@ -245,14 +253,14 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     val growing = new Tenant(records, cap) {
       private val counted = new AtomicBoolean(false)
       override def search(query: SliceQuery): Try[JValue] =
-        if (query.limit == 1 && query.q == "title,begins_with,c" && counted.compareAndSet(false, true))
+        if (query.limit == 1 && query.q == "title,begins_with,a" && counted.compareAndSet(false, true))
           Success(parse("""{"info":{"total":299},"docs":[]}"""))
         else super.search(query)
     }
     val (read, _, tenant) = run(records, tenant = Some(growing), workers = 1)
     ids(plain ++ odd).subsetOf(read) shouldBe true
-    tenant.asked.asScala.count(isLeftOf("c")) should be > 1
-    tenant.asked.asScala.exists(isLeftOf("b")) shouldBe true
+    tenant.asked.asScala.count(isLeftOf("a")) should be > 1
+    firstLeftOf(tenant, "b") should be > firstLeftOf(tenant, "a")
   }
 
   it should "ask for what is left of a slice even when it counts zero, and say so if nothing comes" in {
@@ -276,20 +284,24 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
 
   it should "not take a slice that counted zero for a tenant that ignores NOT" in {
     val records = grown ++ plain ++ odd
-    // "c" counts 299 at first, as if a record arrived afterwards, and then
+    // "a" counts 299 at first, as if a record arrived afterwards, and then
     // zero both times it is counted again.
-    val flaky = new Tenant(records, cap) {
-      private val counts = new AtomicInteger(0)
+    class Flaky extends Tenant(records, cap) {
+      val counts = new AtomicInteger(0)
+      // how many requests had been made when "a" was last counted
+      @volatile var lastCountedAt = -1
       override def search(query: SliceQuery): Try[JValue] =
-        if (query.limit == 1 && query.q == "title,begins_with,c") counts.incrementAndGet() match {
-          case 1 => Success(parse("""{"info":{"total":299},"docs":[]}"""))
-          case _ => noRows
-        }
-        else super.search(query)
+        if (query.limit == 1 && query.q == "title,begins_with,a") {
+          lastCountedAt = asked.size
+          if (counts.incrementAndGet() == 1) Success(parse("""{"info":{"total":299},"docs":[]}""")) else noRows
+        } else super.search(query)
     }
-    val (read, _, tenant) = run(records, tenant = Some(flaky), workers = 1)
+    val flaky = new Flaky
+    val (read, _, _) = run(records, tenant = Some(flaky), workers = 1)
     ids(plain ++ odd).subsetOf(read) shouldBe true
-    tenant.asked.asScala.exists(isLeftOf("b")) shouldBe true
+    // Both recounts come before "b" is asked.
+    flaky.counts.get() shouldBe 3
+    firstLeftOf(flaky, "b") should be >= flaky.lastCountedAt
   }
 
   it should "cut by title alone when dates do not account for the set" in {
