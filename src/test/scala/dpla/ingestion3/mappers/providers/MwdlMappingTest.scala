@@ -194,6 +194,14 @@ class MwdlMappingTest extends AnyFlatSpec {
     )
   }
 
+  it should "map the place from lds02" in {
+    val ogden = withDisplay("lds02", "Ogden, Weber County, Utah, United States")
+    assert(
+      extractor.place(ogden) === Seq(nameOnlyPlace("Ogden, Weber County, Utah, United States"))
+    )
+    assert(extractor.temporal(ogden) === Seq())
+  }
+
   // Deliberate: coverage mixes places and periods and does not say which is
   // which, so neither is guessed.
   it should "map neither place nor temporal from coverage" in {
@@ -307,6 +315,16 @@ class MwdlMappingTest extends AnyFlatSpec {
       extractor.isShownAt(unlv) === Seq(
         "https://special.library.unlv.edu/ark%3A/62930/d13775z3x"
       ).map(stringOnlyWebResource)
+    )
+  }
+
+  it should "link by the service address, not by the record's links" in {
+    val moved = Document(parse("""{"delivery": {
+      "link": [{"linkType": "addlink", "linkURL": "https://example.org/from-link"}],
+      "electronicServices": [{"serviceUrl": "https://example.org/from-service"}]
+    }}"""))
+    assert(
+      extractor.isShownAt(moved) === Seq(stringOnlyWebResource("https://example.org/from-service"))
     )
   }
 

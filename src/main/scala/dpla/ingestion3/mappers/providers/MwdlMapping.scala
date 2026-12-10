@@ -38,8 +38,9 @@ import org.json4s.JsonDSL._
   *   - The IIIF manifest (`lln02`). The records give none, and none is
   *     constructed.
   *
-  *   - Place (`lds08`) and period (`lds09`). VE merges them into one `coverage`
-  *     field and they are left unmapped, pending MWDL.
+  *   - Period (`lds09`). VE merges it with the place into one `coverage`
+  *     field, and it is left unmapped, pending MWDL. The place, which was
+  *     `lds08`, is now mapped from `lds02`: see [[place]].
   *
   * WHAT MOVED: Classic's own fields for the rights URI (`lds13`) and extent
   * (`lds05`) are gone, but their values still arrive, inside `rights` and
@@ -148,12 +149,21 @@ class MwdlMapping
       .distinct
       .map(nameOnlyConcept)
 
-  // place and temporal are deliberately unmapped. Classic gave them apart, in
-  // `lds08` and `lds09`. VE gives one `coverage` field holding both, plus, for
-  // BYU, a note that the item is an electronic reproduction, and nothing in
-  // the record says which value is which: "Provo (Utah)" and "McDonald Era
-  // 1945-1949" sit side by side. Rather than guess, neither is mapped until
-  // MWDL exposes them separately again.
+  /** The place, which MWDL writes to `lds02` for DPLA (Teresa Hebron,
+    * December 2026): "Ogden, Weber County, Utah, United States". A record
+    * MWDL has not yet written it to has no place.
+    *
+    * It is not read from `coverage`, where the same place sits beside the
+    * period and, for BYU, a note that the item is an electronic reproduction,
+    * with nothing to say which value is which: "Provo (Utah)" and "McDonald
+    * Era 1945-1949" are side by side.
+    */
+  override def place(data: Document[JValue]): ZeroToMany[DplaPlace] =
+    display(data, "lds02").map(_.trim).filter(_.nonEmpty).distinct.map(nameOnlyPlace)
+
+  // temporal is deliberately unmapped, for that reason: rather than guess
+  // which `coverage` value is the period, it waits until MWDL gives the
+  // period a field of its own too.
 
   // publisher is deliberately unmapped, as it was for Classic. `display.publisher`
   // is almost always the holding repository under one of several spellings
@@ -228,15 +238,18 @@ class MwdlMapping
       .distinct
       .map(URI)
 
-  /** The record's own page at the contributing repository.
+  /** The record's own page at the contributing repository, from the field
+    * MWDL asked DPLA to link by (`delivery.electronicServices.serviceUrl`,
+    * Teresa Hebron, December 2026). It is the same address as the record's
+    * `addlink` link, on every one of 923,460 records compared.
     *
     * A VE record that Primo has merged with duplicates lists every member's
-    * link. The record's own is the first: it is the one whose id is this
+    * service. The record's own is the first: it is the one whose id is this
     * record's `originalsourceid`, in every record examined.
     */
   override def isShownAt(data: Document[JValue]): ZeroToMany[EdmWebResource] =
-    ownLinks(data)
-      .flatMap(link => extractStrings(link \ "linkURL"))
+    (unwrap(data) \ "delivery" \ "electronicServices").children
+      .flatMap(service => extractStrings(service \ "serviceUrl"))
       .take(1)
       .map(stringOnlyWebResource)
 
@@ -273,12 +286,6 @@ class MwdlMapping
 
   private def links(data: Document[JValue]): Seq[JValue] =
     (unwrap(data) \ "delivery" \ "link").children
-
-  /** Links to the item itself, as opposed to its thumbnail. */
-  private def ownLinks(data: Document[JValue]): Seq[JValue] =
-    links(data).filter(link =>
-      extractString(link \ "linkType").contains("addlink")
-    )
 
   private def rightsValues(data: Document[JValue]): Seq[String] =
     display(data, "rights").map(_.trim).filter(_.nonEmpty)
