@@ -228,14 +228,19 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     val allOdd = (1 to 300).map(i => Rec(f"c$i%04d", s"c&c no $i", Some(1946)))
     val (read, _, tenant) = run(allOdd ++ plain ++ odd, workers = 1)
     ids(plain ++ odd).subsetOf(read) shouldBe true
-    tenant.asked.asScala.exists(_.startsWith("title,begins_with,b,NOT;")) shouldBe true
+    tenant.asked.asScala.exists(isLeftOf("b")) shouldBe true
   }
 
+  // One title under "ca" and 299 that go on with "&".
+  private val grown =
+    Rec("g0000", "cable car", Some(1947)) +: (1 to 299).map(i => Rec(f"g$i%04d", s"c&c no $i", Some(1947)))
+
+  private def isLeftOf(prefix: String)(q: String): Boolean = q.startsWith(s"title,begins_with,$prefix,NOT;")
+
   it should "not take a slice that grew for a tenant that ignores NOT" in {
-    // One title under "ca" and 299 that go on with "&". The slice is counted
-    // a record short the first time, as if one arrived afterwards, so what
-    // is left of it comes to as many rows as the slice was counted at.
-    val grown = Rec("g0000", "cable car", Some(1947)) +: (1 to 299).map(i => Rec(f"g$i%04d", s"c&c no $i", Some(1947)))
+    // The slice is counted a record short the first time, as if one arrived
+    // afterwards, so what is left of it comes to as many rows as the slice
+    // was counted at.
     val records = grown ++ plain ++ odd
     val growing = new Tenant(records, cap) {
       private val counted = new AtomicBoolean(false)
@@ -246,8 +251,45 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     }
     val (read, _, tenant) = run(records, tenant = Some(growing), workers = 1)
     ids(plain ++ odd).subsetOf(read) shouldBe true
-    tenant.asked.asScala.count(_.startsWith("title,begins_with,c,NOT;")) should be > 1
-    tenant.asked.asScala.exists(_.startsWith("title,begins_with,b,NOT;")) shouldBe true
+    tenant.asked.asScala.count(isLeftOf("c")) should be > 1
+    tenant.asked.asScala.exists(isLeftOf("b")) shouldBe true
+  }
+
+  it should "ask for what is left of a slice even when it counts zero, and say so if nothing comes" in {
+    def isLeft(query: SliceQuery) = isLeftOf("b")(query.q)
+    // The count of what is left is always zero, but the rows are there.
+    val miscounting = new Tenant(plain ++ odd, cap) {
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit == 1 && isLeft(query)) noRows else super.search(query)
+    }
+    val (read, result, _) = run(plain ++ odd, tenant = Some(miscounting))
+    read shouldBe ids(plain ++ odd)
+    result.complete shouldBe true
+    // Nothing comes at all: the 20 rows the parts fall short by are reported.
+    val silent = new Tenant(plain ++ odd, cap) {
+      override def search(query: SliceQuery): Try[JValue] =
+        if (isLeft(query)) noRows else super.search(query)
+    }
+    val (_, short, _) = run(plain ++ odd, tenant = Some(silent))
+    short.shortfalls.exists(_.contains("counted zero twice where the parts fall 20 row(s) short")) shouldBe true
+  }
+
+  it should "not take a slice that counted zero for a tenant that ignores NOT" in {
+    val records = grown ++ plain ++ odd
+    // "c" counts 299 at first, as if a record arrived afterwards, and then
+    // zero both times it is counted again.
+    val flaky = new Tenant(records, cap) {
+      private val counts = new AtomicInteger(0)
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit == 1 && query.q == "title,begins_with,c") counts.incrementAndGet() match {
+          case 1 => Success(parse("""{"info":{"total":299},"docs":[]}"""))
+          case _ => noRows
+        }
+        else super.search(query)
+    }
+    val (read, _, tenant) = run(records, tenant = Some(flaky), workers = 1)
+    ids(plain ++ odd).subsetOf(read) shouldBe true
+    tenant.asked.asScala.exists(isLeftOf("b")) shouldBe true
   }
 
   it should "cut by title alone when dates do not account for the set" in {

@@ -316,7 +316,7 @@ class PrimoSlicePass(
     // is left is the slice.
     //
     // A count of zero, or none, is asked again, as every count that decides
-    // something is. A tenant that answers with as many rows as the slice
+    // something is, the slice's own included. A tenant that answers with as many rows as the slice
     // holds now does not narrow by NOT, and is not asked again. That, a refusal,
     // or a base query of several clauses (chaining onto one would change
     // what its first clause means) leaves the whole slice to be paged.
@@ -329,12 +329,25 @@ class PrimoSlicePass(
       // Asked for only when what is left comes to as many rows as the slice
       // was counted at: either NOT took nothing out, or the slice has grown
       // since, and counting it again tells which.
-      lazy val now = count(q, f)
-      count(without, f).filter(_ > 0).orElse(count(without, f)) match {
+      def twice(query: String): Option[Int] = count(query, f).filter(_ > 0).orElse(count(query, f))
+      lazy val now = twice(q)
+      val leftover = s"$here, no next character"
+      twice(without) match {
+        // Zero both times, where the parts fall `rest` short of the slice.
+        // The count is not taken for the answer: the rows are asked for, as
+        // far as one query reaches, and the slice is reported unless at
+        // least `rest` came and there can be no more.
         case Some(0) =>
-          logger.info(s"$label: $here is $rest row(s) more than its parts, and holds none that no next character reaches")
-        case Some(n) if n < total || now.exists(n < _) => readQuery(without, f, n, s"$here, no next character")
-        case Some(_) if now.isDefined =>
+          val ids = ConcurrentHashMap.newKeySet[String]()
+          val (rows, failed) = page(without, f, total, None, ids, leftover)
+          if (failed || rows < rest || rows >= cap.ceiling)
+            shortfalls.add(
+              s"$leftover: counted zero twice where the parts fall $rest row(s) short of the slice; " +
+                s"read ${ids.size} record(s)"
+            )
+        case Some(n) if n < total || now.exists(n < _) => readQuery(without, f, n, leftover)
+        // Only a slice known to hold rows shows that NOT took nothing out.
+        case Some(_) if now.exists(_ > 0) =>
           notIgnored.set(true)
           paged()
         case _ => paged()
