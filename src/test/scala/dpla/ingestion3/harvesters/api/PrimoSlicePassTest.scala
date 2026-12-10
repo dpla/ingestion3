@@ -231,6 +231,25 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     tenant.asked.asScala.exists(_.startsWith("title,begins_with,b,NOT;")) shouldBe true
   }
 
+  it should "not take a slice that grew for a tenant that ignores NOT" in {
+    // One title under "ca" and 299 that go on with "&". The slice is counted
+    // a record short the first time, as if one arrived afterwards, so what
+    // is left of it comes to as many rows as the slice was counted at.
+    val grown = Rec("g0000", "cable car", Some(1947)) +: (1 to 299).map(i => Rec(f"g$i%04d", s"c&c no $i", Some(1947)))
+    val records = grown ++ plain ++ odd
+    val growing = new Tenant(records, cap) {
+      private val counted = new AtomicBoolean(false)
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit == 1 && query.q == "title,begins_with,c" && counted.compareAndSet(false, true))
+          Success(parse("""{"info":{"total":299},"docs":[]}"""))
+        else super.search(query)
+    }
+    val (read, _, tenant) = run(records, tenant = Some(growing), workers = 1)
+    ids(plain ++ odd).subsetOf(read) shouldBe true
+    tenant.asked.asScala.count(_.startsWith("title,begins_with,c,NOT;")) should be > 1
+    tenant.asked.asScala.exists(_.startsWith("title,begins_with,b,NOT;")) shouldBe true
+  }
+
   it should "cut by title alone when dates do not account for the set" in {
     // Dated plus undated must make the whole. Here neither filter matches
     // anything, as on a tenant whose date index is partial or absent.

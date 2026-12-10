@@ -317,7 +317,7 @@ class PrimoSlicePass(
     //
     // A count of zero, or none, is asked again, as every count that decides
     // something is. A tenant that answers with as many rows as the slice
-    // itself does not narrow by NOT, and is not asked again. That, a refusal,
+    // holds now does not narrow by NOT, and is not asked again. That, a refusal,
     // or a base query of several clauses (chaining onto one would change
     // what its first clause means) leaves the whole slice to be paged.
     def readRest(rest: Int, cut: Seq[String]): Unit = {
@@ -326,14 +326,18 @@ class PrimoSlicePass(
       if (cut.isEmpty) return read(prefix, facets, total, here)
       if (notIgnored.get() || q.contains(";")) return paged()
       val without = withoutPrefixes(q, titleField, cut)
+      // Asked for only when what is left comes to as many rows as the slice
+      // was counted at: either NOT took nothing out, or the slice has grown
+      // since, and counting it again tells which.
+      lazy val now = count(q, f)
       count(without, f).filter(_ > 0).orElse(count(without, f)) match {
         case Some(0) =>
           logger.info(s"$label: $here is $rest row(s) more than its parts, and holds none that no next character reaches")
-        case Some(n) if n < total => readQuery(without, f, n, s"$here, no next character")
-        case Some(_) =>
+        case Some(n) if n < total || now.exists(n < _) => readQuery(without, f, n, s"$here, no next character")
+        case Some(_) if now.isDefined =>
           notIgnored.set(true)
           paged()
-        case None => paged()
+        case _ => paged()
       }
     }
 
