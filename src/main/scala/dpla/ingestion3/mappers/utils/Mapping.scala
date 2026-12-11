@@ -8,9 +8,19 @@ import org.json4s.JsonAST.JValue
 import scala.language.implicitConversions
 import scala.xml.NodeSeq
 
+/** A value a mapping derived rather than read from its usual field, to be
+  * logged as a warning: the DPLA field, what was done, and the value mapped.
+  */
+case class MappingNotice(field: String, message: String, value: String)
+
 trait Mapping[T] {
 
   implicit def unwrap(document: Document[T]): T = document.get
+
+  /** Values this mapping derived rather than read directly, to be logged as
+    * warnings by the mapper. A mapping has no message collector of its own.
+    */
+  def notices(data: Document[T]): Seq[MappingNotice] = Seq()
 
   /*
   Hooks to allow setup and teardown for an individual map.
