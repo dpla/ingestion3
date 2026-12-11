@@ -154,7 +154,7 @@ class PrimoRefreshHarvester(
 ) extends ApiHarvester(shortName, conf)
     with SeedsFromPreviousHarvest {
 
-  import PrimoIdDiscovery.{answeredDocs, messageOf, parseIdFile, recordIdOf, shout, totalOf}
+  import PrimoIdDiscovery.{answeredDocs, baseTotalOf, messageOf, parseIdFile, recordIdOf, searchGaveUp, shout, totalOf}
   import scala.jdk.CollectionConverters._
   import PrimoRefreshHarvester._
 
@@ -629,14 +629,15 @@ class PrimoRefreshHarvester(
 
   /** One request of the slicing pass. A refusal is not retried: it is the
     * route or an offset past the tenant's cap, which tenants answer with 400,
-    * 401 or 403, and neither changes on a second asking.
+    * 401 or 403, and neither changes on a second asking. A search the tenant
+    * abandoned is, like any other request that got no answer.
     */
   private def sliceSearch(query: SliceQuery): Try[JValue] =
     retried[Try[JValue]] {
       case Failure(e) =>
         val message = messageOf(e)
         !isForbidden(message) && !PrimoIdDiscovery.isRefusal(message)
-      case _ => false
+      case Success(json) => searchGaveUp(json)
     }(searchOnce(tenant.searchUrl(query.q, query.facets, query.offset, query.limit, query.sort)))
 
   /** Stops the harvest while the institution still has requests left today.
@@ -880,21 +881,34 @@ class PrimoRefreshHarvester(
     * One record is requested; only `info.total` is read. Retried like a lookup,
     * because a single blip here should not decide whether a multi-hour harvest
     * was verified. `None` means the figure could not be had, not that it is zero.
+    *
+    * A total of none is asked for again too, and so is a search the tenant
+    * abandoned, which counts as one: see `PrimoIdDiscovery.EmptySetMessage`.
+    * Once seen it stands unless a later attempt returns a real count. An
+    * attempt that merely fails after it has not taken it back.
     */
-  private def fetchPublishedTotal(): Option[Long] =
-    // A total of none is asked for again too: see `PrimoIdDiscovery.EmptySetMessage`.
-    retried[Option[Long]](_.forall(_ <= 0)) {
+  private def fetchPublishedTotal(): Option[Long] = {
+    var sawNone = false
+    val last = retried[Option[Long]](_.forall(_ <= 0)) {
       searchOnce(publishedTotalUrl(tenant)) match {
         case Success(json) =>
-          val total = totalOf(json).map(_.toLong)
+          val total = baseTotalOf(json).map(_.toLong)
           if (total.isEmpty) logger.warn("Published-total response carried no usable info.total")
-          else if (total.exists(_ <= 0)) logger.warn(s"Published-total response reported a total of ${total.get}")
+          else if (total.contains(0L)) {
+            sawNone = true
+            logger.warn(
+              if (searchGaveUp(json)) "Published-total search was abandoned by the tenant and reported a total of 0"
+              else s"Published-total response reported a total of ${total.get}"
+            )
+          }
           total
         case Failure(e) =>
           logger.warn(s"Published-total request failed (${messageOf(e)})")
           None
       }
     }
+    if (last.isEmpty && sawNone) Some(0L) else last
+  }
 
   /** One GET, no hidden retries: see [[PrimoIdDiscovery.readBody]]. Retries
     * belong to the callers of [[retried]], which know which failures are

@@ -594,6 +594,36 @@ class PrimoIdDiscoveryTest extends AnyFlatSpec with Matchers {
     partitions(6, 6, Seq(Set("A", "B"), Set("D", "E", "F"))) shouldBe true
   }
 
+  // The two bodies MWDL returned on 11 December 2026, less the fields nothing reads.
+  private val abandoned = parse(
+    """{"info":{"totalResultsLocal":-1,"totalResultsPC":-1,"total":0,"first":1,"last":0},"docs":[],"facets":[]}"""
+  )
+  private val nothingFound = parse(
+    """{"info":{"totalResultsLocal":0,"totalResultsPC":-1,"total":0,"first":1,"last":0},"docs":[],"facets":[]}"""
+  )
+
+  "searchGaveUp" should "tell a search the tenant abandoned from one that found nothing" in {
+    searchGaveUp(abandoned) shouldBe true
+    searchGaveUp(nothingFound) shouldBe false
+    // An ordinary answer, and Primo Classic's, which has no local count.
+    searchGaveUp(parse("""{"info":{"totalResultsLocal":712152,"totalResultsPC":-1,"total":712152},"docs":[{}]}""")) shouldBe false
+    searchGaveUp(parse("""{"info":{"total":0,"last":"0","maxTotal":0,"first":"1"},"docs":[]}""")) shouldBe false
+  }
+
+  it should "keep an abandoned search from being read as a count of none, or as no records" in {
+    totalOf(abandoned) shouldBe None
+    answeredDocs(abandoned) shouldBe None
+    totalOf(nothingFound) shouldBe Some(0)
+    answeredDocs(nothingFound) shouldBe Some(Nil)
+  }
+
+  "baseTotalOf" should "count an abandoned search of the hub's whole set as none, which stops the run" in {
+    baseTotalOf(abandoned) shouldBe Some(0)
+    baseTotalOf(nothingFound) shouldBe Some(0)
+    baseTotalOf(parse("""{"info":{"total":140060}}""")) shouldBe Some(140060)
+    baseTotalOf(parse("""{"docs":[]}""")) shouldBe None
+  }
+
   "answeredDocs" should "return the records a response lists" in {
     answeredDocs(parse("""{"info":{"total":1},"docs":[{"a":1}]}""")).map(_.size) shouldBe Some(1)
   }

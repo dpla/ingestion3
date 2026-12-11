@@ -860,7 +860,15 @@ on each harvest like any other id that is not found.
   200). Slicing, discovery and the tally all stand on that query, so the
   harvest stops; re-run when the query counts again. A discovery run on its
   own (`discover.sh`) stops the same way, and is not recorded as complete;
-- any lookup that neither resolved nor came back absent;
+- any lookup that neither resolved nor came back absent. A search the tenant
+  abandoned is one of these, though it looks like "absent": Primo VE stops a
+  search at 30 seconds and answers 200 with a total of 0 and no records, and
+  only `info.totalResultsLocal` of -1 (0 for a search that found nothing)
+  says so. Every count and every list of records is checked for it, so an
+  abandoned search is a request that failed. In a harvest it is asked again,
+  then reported: a slice that could not be counted or read in full
+  (`SLICING INCOMPLETE`), or a lookup that did not resolve, which stops the
+  harvest. In discovery it makes the run incomplete;
 - three consecutive 403s (our egress is no longer accepted);
 - fewer than half the seeded ids resolving. An id that `alwaysFacets` leaves
   out counts as not resolving, on purpose: a wrong clause there (an `include`

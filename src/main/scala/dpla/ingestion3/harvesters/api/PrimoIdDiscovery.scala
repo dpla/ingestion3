@@ -419,6 +419,8 @@ class PrimoIdDiscovery(
       val offset = remaining.next()
       val url = tenant.searchUrl(qFor(slice), facetsFor(window, slice), offset, cap.pageLimit)
       Try(parse(get(url))) match {
+        case Success(json) if searchGaveUp(json) =>
+          failure = Some(s"the tenant abandoned the search at offset $offset")
         case Success(json) =>
           val docs = docsOf(json)
           lastPage = docs.size
@@ -446,6 +448,7 @@ class PrimoIdDiscovery(
       case Success(json) =>
         // Keep the ids and the row count, not the documents: a deep split
         // holds one probe per slice, and a page of PNX is large.
+        if (searchGaveUp(json)) logger.warn(s"$shortName: the tenant abandoned the search for $slice")
         val docs = docsOf(json)
         totalOf(json).map(total =>
           Probe(total, idsFrom(docs), docs.size, facetCountsOf(json), unidentifiedIn(docs))
@@ -461,7 +464,7 @@ class PrimoIdDiscovery(
   /** The view's record count, for the corpus tripwire. */
   private def corpusTotal(): Option[Int] = {
     val outcome = Try(parse(get(tenant.searchUrl(tenant.baseQuery, Seq.empty, 0, 1)))) match {
-      case Success(json) => totalOf(json)
+      case Success(json) => baseTotalOf(json)
       case Failure(e) =>
         logger.warn(s"$shortName: could not count the view (${messageOf(e)})")
         None
@@ -721,9 +724,9 @@ object PrimoIdDiscovery {
   /** Why a published total of none stops a harvest or a discovery run.
     *
     * No hub publishes nothing, so it is not the size of the set. It is what a
-    * tenant reports when it gives up on the query: MWDL's whole-view query ran
-    * for 30 seconds and returned a total of 0, with a 200, for days in
-    * December 2026. Everything that stands on the base query is then blind:
+    * tenant reports when it gives up on the query (see [[searchGaveUp]]): MWDL's
+    * whole-view query ran for 30 seconds and returned a total of 0, with a 200,
+    * for days in December 2026. Everything that stands on the base query is then blind:
     * believed, slicing would read an empty set in full, discovery would find
     * nothing new and the tally would have no target, while lookups by id go
     * on working. A harvest with a seed would stand on old ids alone and miss
@@ -835,6 +838,10 @@ object PrimoIdDiscovery {
       while (answer.isEmpty && attempt < CapProbeAttempts) {
         beforeRequest() // outside the Try: a refusal to send is not an answer about the offset
         Try(readBody(tenant.searchUrl(tenant.baseQuery, Seq.empty, offset, limit))) match {
+          // A search the tenant abandoned also comes back 200, and says
+          // nothing about the offset either.
+          case Success(body) if Try(parse(body)).toOption.exists(searchGaveUp) =>
+            last = "the tenant abandoned the search"
           case Success(_) => answer = Some(true)
           case Failure(e) =>
             last = messageOf(e)
@@ -1195,7 +1202,10 @@ object PrimoIdDiscovery {
   def messageOf(e: Throwable): String =
     Option(e.getMessage).getOrElse(e.toString).replaceAll("(?i)(apikey=)[^&\\s]+", "$1REDACTED")
 
-  /** The `docs` array of a Primo search response; empty when there is none. */
+  /** The `docs` array of a Primo search response; empty when there is none,
+    * and for a search the tenant abandoned. A caller for whom "no rows" means
+    * something asks [[searchGaveUp]] first.
+    */
   def docsOf(json: JValue): List[JValue] = answeredDocs(json).getOrElse(Nil)
 
   /** The records a response lists, or `None` when it does not say.
@@ -1206,25 +1216,53 @@ object PrimoIdDiscovery {
     * deciding whether a record still exists must not read it as "gone".
     */
   def answeredDocs(json: JValue): Option[List[JValue]] = json \ "docs" match {
-    case JArray(docs) => Some(docs)
-    case _            => Option.when(totalOf(json).contains(0))(Nil)
+    case _ if searchGaveUp(json) => None
+    case JArray(docs)            => Some(docs)
+    case _                       => Option.when(totalOf(json).contains(0))(Nil)
   }
+
+  /** Whether a response is a search the tenant abandoned, and not an answer.
+    *
+    * Primo VE stops a search that has run for 30 seconds and answers with a
+    * 200, a total of 0 and an empty `docs` array: on its face, "nothing
+    * matched". What gives it away is the count of the tenant's own index,
+    * `info.totalResultsLocal`, which is -1 where a search that finished and
+    * found nothing says 0. (Seen on MWDL in December 2026, whose whole-view
+    * query did this for days. Primo Classic has no such field, so nothing
+    * there is read as abandoned.)
+    *
+    * Believed, it reads as an empty slice, a record that is gone, or a hub
+    * with nothing in it, so every reading of a count or of `docs` asks this
+    * first.
+    */
+  def searchGaveUp(json: JValue): Boolean = {
+    def number(field: String) = wholeNumber(json \ "info" \ field)
+    number("total").contains(BigInt(0)) && number("totalResultsLocal").exists(_ < 0)
+  }
+
+  /** The count of a hub's base query, which is never truly none: a search
+    * the tenant abandoned reads as 0 here, the same as a reported 0, and the
+    * caller stops on it. See [[EmptySetMessage]].
+    */
+  def baseTotalOf(json: JValue): Option[Int] = if (searchGaveUp(json)) Some(0) else totalOf(json)
 
   /** `info.total` -- the hub's own count for a query, independent of paging.
     *
     * Only a whole, non-negative number that fits an `Int` is a count. Anything
     * else -- `-1`, `12.5`, a number past `Int.MaxValue` -- is unreadable, and
     * is reported as such and not truncated into something that looks like one.
+    * So is the 0 of a search the tenant abandoned: see [[searchGaveUp]].
     */
-  def totalOf(json: JValue): Option[Int] = {
-    val exact: Option[BigInt] = json \ "info" \ "total" match {
-      case JInt(n)    => Some(n)
-      case JLong(n)   => Some(BigInt(n))
-      case JDouble(n) => Option.when(n.isWhole)(BigDecimal(n).toBigInt)
-      case JString(s) => Try(BigInt(s.trim)).toOption
-      case _          => None
-    }
-    exact.filter(n => n >= 0 && n.isValidInt).map(_.toInt)
+  def totalOf(json: JValue): Option[Int] =
+    if (searchGaveUp(json)) None
+    else wholeNumber(json \ "info" \ "total").filter(n => n >= 0 && n.isValidInt).map(_.toInt)
+
+  private def wholeNumber(value: JValue): Option[BigInt] = value match {
+    case JInt(n)    => Some(n)
+    case JLong(n)   => Some(BigInt(n))
+    case JDouble(n) => Option.when(n.isWhole)(BigDecimal(n).toBigInt)
+    case JString(s) => Try(BigInt(s.trim)).toOption
+    case _          => None
   }
 
   /** Extracts a record id as a plain string.
