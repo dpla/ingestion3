@@ -270,6 +270,10 @@ class PrimoRefreshHarvester(
       ids
     }.getOrElse(Seq.empty)
 
+    // Asked before any other request: slicing, discovery and the tally all
+    // stand on the hub's base query. See `PrimoIdDiscovery.EmptySetMessage`.
+    if (fetchPublishedTotal().contains(0L)) throw new RuntimeException(PrimoIdDiscovery.EmptySetMessage)
+
     // Records written so far, by the id each reports for itself. A record can
     // be read by several slices, and two seeded ids can be the same record
     // under two names; it is written and counted once, or the tally would
@@ -348,6 +352,7 @@ class PrimoRefreshHarvester(
     // An id named as merged belongs to a group that is already counted.
     val unlisted = queue.count(id => !members.contains(id))
     tallyCheck(fetchPublishedTotal(), countListed() + unlisted, maxShortfall) match {
+      case TallyUnanswered(message) => throw new RuntimeException(message)
       case TallyShort(message) =>
         logger.warn(
           s"Even if every id still held resolves, the harvest looks unable to reach the hub's " +
@@ -468,6 +473,7 @@ class PrimoRefreshHarvester(
         )
       case TallyUnverified(message) => shout(logger, s"$hub TALLY NOT VERIFIED: $message")
       case TallyShort(message)      => throw new RuntimeException(message)
+      case TallyUnanswered(message) => throw new RuntimeException(message)
     }
 
     // Flush and close the Avro writer before Spark reads the file (issue #760).
@@ -873,11 +879,13 @@ class PrimoRefreshHarvester(
     * was verified. `None` means the figure could not be had, not that it is zero.
     */
   private def fetchPublishedTotal(): Option[Long] =
-    retried[Option[Long]](_.isEmpty) {
+    // A total of none is asked for again too: see `PrimoIdDiscovery.EmptySetMessage`.
+    retried[Option[Long]](_.forall(_ <= 0)) {
       searchOnce(publishedTotalUrl(tenant)) match {
         case Success(json) =>
           val total = totalOf(json).map(_.toLong)
           if (total.isEmpty) logger.warn("Published-total response carried no usable info.total")
+          else if (total.exists(_ <= 0)) logger.warn(s"Published-total response reported a total of ${total.get}")
           total
         case Failure(e) =>
           logger.warn(s"Published-total request failed (${messageOf(e)})")
@@ -1283,6 +1291,9 @@ object PrimoRefreshHarvester {
   /** Short of the hub's total by more than the tolerance. */
   case class TallyShort(message: String) extends TallyOutcome
 
+  /** The hub reported a total of none: it is not answering its base query. */
+  case class TallyUnanswered(message: String) extends TallyOutcome
+
   /** The hub's total could not be obtained, so nothing was compared. */
   case class TallyUnverified(message: String) extends TallyOutcome
 
@@ -1290,9 +1301,10 @@ object PrimoRefreshHarvester {
     *
     * Only a shortfall can fail: holding more than the total is what a
     * collection that shrank during the run looks like, and the records are
-    * real. An unobtainable or non-positive total is reported as unverified
-    * rather than treated as a failure -- the lookups themselves succeeded, and
-    * discarding them because one count request did not is the worse outcome.
+    * real. An unobtainable total is reported as unverified rather than
+    * treated as a failure -- the lookups themselves succeeded, and discarding
+    * them because one count request did not is the worse outcome. A total of
+    * none is a failure: see `PrimoIdDiscovery.EmptySetMessage`.
     */
   def tallyCheck(
       published: Option[Long],
@@ -1305,11 +1317,7 @@ object PrimoRefreshHarvester {
           s"harvested records were not compared against it. The harvest stands, but its " +
           s"completeness is unconfirmed."
       )
-    case Some(total) if total <= 0 =>
-      TallyUnverified(
-        s"the hub reported a published total of $total, which is not a usable target. The " +
-          s"${Utils.formatNumber(harvested)} harvested records were not compared against it."
-      )
+    case Some(total) if total <= 0 => TallyUnanswered(PrimoIdDiscovery.EmptySetMessage)
     case Some(total) =>
       val shortfall = total - harvested
       val counts =

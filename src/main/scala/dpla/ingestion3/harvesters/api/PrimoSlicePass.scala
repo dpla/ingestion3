@@ -157,13 +157,19 @@ class PrimoSlicePass(
     )
   }
 
-  /** Runs the pass to the end. Throws only what `search` or `onDoc` threw. */
+  /** Runs the pass to the end. Throws what `search` or `onDoc` threw, and when the
+    * hub's base query counts no records.
+    */
   def run(): SlicePassResult =
     try {
       val published = count(baseQuery, Seq.empty)
       published match {
         case None =>
           unsupported.set(Some("the hub's base query could not be counted"))
+        // Not an empty set read in full, and not a set that cannot be sliced:
+        // a tenant that gives up on the query reports none.
+        case Some(0) =>
+          throw new RuntimeException(PrimoIdDiscovery.EmptySetMessage)
         case Some(total) if total <= cap.ceiling =>
           submit(read("", Seq.empty, total, "the whole set"))
         case Some(total) =>

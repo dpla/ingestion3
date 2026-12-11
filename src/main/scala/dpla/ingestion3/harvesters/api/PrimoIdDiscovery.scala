@@ -151,6 +151,9 @@ class PrimoIdDiscovery(
   def run(now: LocalDateTime = LocalDateTime.now()): DiscoveryResult = {
     // Tripwire only -- see the class comment on why this cannot verify anything.
     val corpus = corpusTotal()
+    // Before anything is written: a run that believed it would find nothing,
+    // call itself complete, and narrow the next run's window past the gap.
+    if (corpus.contains(0)) throw new RuntimeException(s"$shortName: $EmptySetMessage")
     corpus.foreach(t => logger.info(s"$shortName: view reports $t record(s) in total"))
 
     cap = knownCap.getOrElse(measureCap())
@@ -708,6 +711,22 @@ object PrimoIdDiscovery {
     PrimoQuota.record(url, Option(response.headers().firstValue(PrimoQuota.Header).orElse(null)))
     response.body()
   }
+
+  /** Why a published total of none stops a harvest or a discovery run.
+    *
+    * No hub publishes nothing, so it is not the size of the set. It is what a
+    * tenant reports when it gives up on the query: MWDL's whole-view query ran
+    * for 30 seconds and returned a total of 0, with a 200, for days in
+    * December 2026. Everything that stands on the base query is then blind:
+    * believed, slicing would read an empty set in full, discovery would find
+    * nothing new and the tally would have no target, while lookups by id go
+    * on working. A harvest with a seed would stand on old ids alone and miss
+    * every new record.
+    */
+  val EmptySetMessage: String =
+    "The hub's base query returned a total of 0. No hub publishes nothing: the tenant is " +
+      "not answering that query, so slicing, discovery and the tally check cannot see the set. Refusing " +
+      "to go on; re-run when the query returns a count again."
 
   /** Whether a base query selects everything in the view, so that a request
     * without it reads the same set: a bare wildcard search (`any,contains,**`).

@@ -853,6 +853,13 @@ on each harvest like any other id that is not found.
 - a seed that would fall short of the hub's published total by more than
   `maxShortfall` even if every id resolved — checked with one request before
   any lookups are made;
+- a published total of zero for `harvest.query`, wherever it is read: before
+  any other request, when slicing starts, before the lookups and at the end.
+  No hub publishes nothing; it is what a tenant reports when it gives up on
+  the query (MWDL's whole-view query did, for days in December 2026, with a
+  200). Slicing, discovery and the tally all stand on that query, so the
+  harvest stops; re-run when the query counts again. A discovery run on its
+  own (`discover.sh`) stops the same way, and is not recorded as complete;
 - any lookup that neither resolved nor came back absent;
 - three consecutive 403s (our egress is no longer accepted);
 - fewer than half the seeded ids resolving. An id that `alwaysFacets` leaves

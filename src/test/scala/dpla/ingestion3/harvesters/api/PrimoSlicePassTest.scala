@@ -397,6 +397,11 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     tenant.asked.asScala.exists(_.startsWith("title,")) shouldBe false
   }
 
+  it should "not take a count of none for an empty set read in full" in {
+    // What a tenant that gives up on the base query reports, with a 200.
+    (the[RuntimeException] thrownBy run(Seq.empty)).getMessage should include("not answering")
+  }
+
   it should "read the half of a range it could count when the other half could not be" in {
     val records = for (y <- 1900 to 1907; i <- 1 to 20) yield Rec(s"h$y-$i", s"${words(i % 10)} $i", Some(y))
     val inner = new Tenant(records, cap)

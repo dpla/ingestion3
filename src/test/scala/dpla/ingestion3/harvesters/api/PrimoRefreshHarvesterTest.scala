@@ -478,10 +478,13 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     assert(tallyCheck(None, 101417L).isInstanceOf[TallyUnverified])
   }
 
-  it should "not accept a zero or negative total as a target" in {
-    // A zero total would otherwise read as "harvested more than published".
-    assert(tallyCheck(Some(0L), 101417L).isInstanceOf[TallyUnverified])
-    assert(tallyCheck(Some(-1L), 101417L).isInstanceOf[TallyUnverified])
+  it should "fail on a total of none, which is a tenant not answering and not an empty hub" in {
+    // MWDL, December 2026: the whole-view query timed out and returned 0 with
+    // a 200. Read as "harvested more than published", or as unverified, a
+    // harvest of old ids alone would stand.
+    assert(tallyCheck(Some(0L), 101417L).isInstanceOf[TallyUnanswered])
+    assert(tallyCheck(Some(0L), 0L).isInstanceOf[TallyUnanswered])
+    assert(tallyCheck(Some(0L), 101417L).message.contains("not answering"))
   }
 
   it should "state both counts and the gap in its message" in {
