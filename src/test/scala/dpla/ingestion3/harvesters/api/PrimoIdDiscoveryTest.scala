@@ -90,6 +90,24 @@ class PrimoIdDiscoveryTest extends AnyFlatSpec with Matchers {
     url should include("offset=100")
   }
 
+  it should "add the hub's always-applied facets to every request" in {
+    // MWDL leaves three sources out of what it gives DPLA, and its API has no
+    // `q` form for a source. The count of the whole set is a request with no
+    // facets of its own, so it has to carry them too or the tally is checked
+    // against records the harvest never reads.
+    val excluded = "facet_data_source,exclude,A|,|facet_data_source,exclude,B"
+    val t = PrimoTenant.from(
+      "mwdl",
+      tenantConf(query = Some("any,contains,**"), discovery = dpla.ingestion3.confs.Discovery(alwaysFacets = Some(excluded)))
+    )
+    t.alwaysFacets shouldBe Seq("facet_data_source,exclude,A", "facet_data_source,exclude,B")
+    t.titleCutsStayInSet shouldBe true
+    val both = "facet_data_source%2Cexclude%2CA%7C%2C%7Cfacet_data_source%2Cexclude%2CB"
+    t.searchUrl("any,contains,**", Seq.empty, 0, 1).toString should include(s"multiFacets=$both")
+    t.searchUrl("title,begins_with,a", Seq("facet_x,include,1"), 0, 1).toString should
+      include(s"multiFacets=facet_x%2Cinclude%2C1%7C%2C%7C$both")
+  }
+
   "number" should "name the key when a setting is not a number" in {
     number("x", Some("2"), "discovery.restSeconds", 1.0)(_.toDouble) shouldBe 2.0
     number("x", None, "discovery.restSeconds", 1.0)(_.toDouble) shouldBe 1.0
