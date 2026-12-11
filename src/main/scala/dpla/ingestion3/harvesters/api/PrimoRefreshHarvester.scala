@@ -272,7 +272,7 @@ class PrimoRefreshHarvester(
 
     // Asked before any other request: slicing, discovery and the tally all
     // stand on the hub's base query. See `PrimoIdDiscovery.EmptySetMessage`.
-    if (fetchPublishedTotal().contains(0L)) throw new RuntimeException(PrimoIdDiscovery.EmptySetMessage)
+    if (fetchPublishedTotal().contains(0L)) throw new BaseQueryUnanswered
 
     // Records written so far, by the id each reports for itself. A record can
     // be read by several slices, and two seeded ids can be the same record
@@ -352,7 +352,7 @@ class PrimoRefreshHarvester(
     // An id named as merged belongs to a group that is already counted.
     val unlisted = queue.count(id => !members.contains(id))
     tallyCheck(fetchPublishedTotal(), countListed() + unlisted, maxShortfall) match {
-      case TallyUnanswered(message) => throw new RuntimeException(message)
+      case _: TallyUnanswered => throw new BaseQueryUnanswered
       case TallyShort(message) =>
         logger.warn(
           s"Even if every id still held resolves, the harvest looks unable to reach the hub's " +
@@ -473,7 +473,7 @@ class PrimoRefreshHarvester(
         )
       case TallyUnverified(message) => shout(logger, s"$hub TALLY NOT VERIFIED: $message")
       case TallyShort(message)      => throw new RuntimeException(message)
-      case TallyUnanswered(message) => throw new RuntimeException(message)
+      case _: TallyUnanswered       => throw new BaseQueryUnanswered
     }
 
     // Flush and close the Avro writer before Spark reads the file (issue #760).
@@ -765,7 +765,10 @@ class PrimoRefreshHarvester(
             Try(discovery.run()) match {
               case Success(result) =>
                 if (!result.complete) shout(logger, s"$hub DISCOVERY INCOMPLETE: ${result.summary}")
-              case Failure(e) => failed(e)
+              // Not a failure of discovery's own: the hub's base query has
+              // stopped answering, and nothing after this can see the set.
+              case Failure(e: BaseQueryUnanswered) => throw e
+              case Failure(e)                      => failed(e)
             }
             discovery.loadKnownIds(discovery.idFileNames()).toSeq.sorted
         }

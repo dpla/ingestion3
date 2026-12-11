@@ -399,7 +399,7 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
 
   it should "not take a count of none for an empty set read in full" in {
     // What a tenant that gives up on the base query reports, with a 200.
-    (the[RuntimeException] thrownBy run(Seq.empty)).getMessage should include("not answering")
+    a[BaseQueryUnanswered] should be thrownBy run(Seq.empty)
   }
 
   it should "read the half of a range it could count when the other half could not be" in {

@@ -169,7 +169,7 @@ class PrimoSlicePass(
         // Not an empty set read in full, and not a set that cannot be sliced:
         // a tenant that gives up on the query reports none.
         case Some(0) =>
-          throw new RuntimeException(PrimoIdDiscovery.EmptySetMessage)
+          throw new BaseQueryUnanswered
         case Some(total) if total <= cap.ceiling =>
           submit(read("", Seq.empty, total, "the whole set"))
         case Some(total) =>

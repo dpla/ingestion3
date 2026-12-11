@@ -153,7 +153,7 @@ class PrimoIdDiscovery(
     val corpus = corpusTotal()
     // Before anything is written: a run that believed it would find nothing,
     // call itself complete, and narrow the next run's window past the gap.
-    if (corpus.contains(0)) throw new RuntimeException(s"$shortName: $EmptySetMessage")
+    if (corpus.contains(0)) throw new BaseQueryUnanswered
     corpus.foreach(t => logger.info(s"$shortName: view reports $t record(s) in total"))
 
     cap = knownCap.getOrElse(measureCap())
@@ -508,6 +508,12 @@ class PrimoIdDiscovery(
       logger.info(s"$shortName: wrote ${ids.size} new id(s) to $path")
     }
 }
+
+/** The hub's base query returned a total of none. Its own type so that a
+  * harvest can tell it from discovery's ordinary failures, which it survives.
+  * See [[PrimoIdDiscovery.EmptySetMessage]].
+  */
+final class BaseQueryUnanswered extends RuntimeException(PrimoIdDiscovery.EmptySetMessage)
 
 /** What identifies one hub's records on a Primo tenant, and how to ask for
   * them. Shared by discovery and the refresh harvester so that the two cannot
