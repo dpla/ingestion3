@@ -769,7 +769,8 @@ already on their way when it trips still go: the reserve can be passed by up
 to one request per worker.
 
 **A hub needs two things in `i3.conf`: its view and its base query** (and
-`partitionBaseFacets`, below, when that query narrows the view).
+`partitionBaseFacets`, below, when that query narrows the view, or
+`alwaysFacets` when the set is narrowed by something a query cannot say).
 Everything else the tenant differs on is worked out against it on each run,
 because none of it can be relied on to stay put — Ex Libris changed the paging
 cap twice in 2026 — and because what works on one tenant does not on the next.
@@ -783,9 +784,10 @@ cap twice in 2026 — and because what works on one tenant does not on the next.
 
 | Key | Purpose | Getty | Mississippi |
 |-----|---------|-------|-------------|
-| `harvest.query` | **Required.** The hub's whole published set; the tally target | `facet_local5,exact,DPLA` | `any,contains,**` |
+| `harvest.query` | **Required.** The hub's whole published set; with `alwaysFacets`, the tally target | `facet_local5,exact,DPLA` | `any,contains,**` |
 | `harvest.discovery.viewParams` | **Required.** The Primo view | `vid=DPLA,...` | `vid=01USM_INST:MDL,...` |
 | `harvest.discovery.partitionBaseFacets` | The base query restated as facets; added to every lookup and every title-prefix slice. **Needed whenever `harvest.query` narrows the view**: without it lookups see the whole view, and nothing is cut by title | `facet_local5,include,DPLA` | unset |
+| `harvest.discovery.alwaysFacets` | Facets added to **every** request, the count of the whole set included, joined by `\|,\|`. For narrowing a set in a way the tenant has no `q` form for, such as leaving a source out (MWDL: `facet_data_source,exclude,DIGCOLL_BYU_25\|,\|...`). Check each clause against the tenant before relying on it: a facet it does not know is ignored without an error | unset | unset |
 | `harvest.discovery.maxOffset` / `pageLimit` | Paging cap, as a hint to try first | `1999` / `1000` | `400` / `100` |
 | `harvest.lookup.query` (+ `digitsOnly`, `limit`) | Pins the lookup form instead of finding it | unset | unset |
 | `harvest.lookup.workers` | Concurrent requests, slicing and lookups alike | default `12` | default |
@@ -842,7 +844,9 @@ from a specific older harvest, never for routine ingests.
 **A record that leaves the published set is dropped.** Where a hub's base query
 has a facet form (`partitionBaseFacets`), every lookup carries it, so a record
 whose id still resolves but which the hub no longer publishes to DPLA reads as
-gone.
+gone. The same goes for a record that `alwaysFacets` leaves out: an id already
+held from a source that is later excluded is not found, and is asked for again
+on each harvest like any other id that is not found.
 
 **What stops a bad harvest from publishing:**
 

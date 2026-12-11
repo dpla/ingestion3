@@ -87,6 +87,7 @@ class Ingestion3Conf(confFilePath: String, providerName: Option[String] = None)
           partitionField = getProp(providerConf, "harvest.discovery.partitionField"),
           partitionAlphabet = getProp(providerConf, "harvest.discovery.partitionAlphabet"),
           partitionBaseFacets = getProp(providerConf, "harvest.discovery.partitionBaseFacets"),
+          alwaysFacets = getProp(providerConf, "harvest.discovery.alwaysFacets"),
           maxPartitionDepth = getProp(providerConf, "harvest.discovery.maxPartitionDepth"),
           restSeconds = getProp(providerConf, "harvest.discovery.restSeconds")
         )
@@ -288,6 +289,9 @@ case class Discovery(
     // requests see the whole view, and can bank or harvest records the hub
     // does not publish to DPLA. A query that matches the whole view needs none.
     partitionBaseFacets: Option[String] = None,
+    // Facet clauses sent with every request, for narrowing the set in a way
+    // the tenant has no `q` form for.
+    alwaysFacets: Option[String] = None,
     maxPartitionDepth: Option[String] = None,
     restSeconds: Option[String] = None
 )

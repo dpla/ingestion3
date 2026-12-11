@@ -513,18 +513,23 @@ class PrimoIdDiscovery(
   * @param endpoint   Search API endpoint (`harvest.discovery.endpoint`)
   * @param viewParams the view (`harvest.discovery.viewParams`)
   * @param apiKey     `harvest.discovery.apiKey`, else `harvest.apiKey`
-  * @param baseQuery  the hub's whole published set
-  *                   (`harvest.discovery.query`, else `harvest.query`)
+  * @param baseQuery  the hub's whole published set, before `alwaysFacets`
+  *                   narrows it (`harvest.discovery.query`, else `harvest.query`)
   * @param baseFacets the base query restated as facet clauses, for requests
   *                   where something else has taken over `q`
   *                   (`harvest.discovery.partitionBaseFacets`)
+  * @param alwaysFacets facet clauses that narrow the hub's set and that the
+  *                   tenant has no `q` form for, such as a source to leave
+  *                   out. Every request carries them, the count of the whole
+  *                   set included (`harvest.discovery.alwaysFacets`)
   */
 case class PrimoTenant(
     endpoint: String,
     viewParams: Seq[(String, String)],
     apiKey: String,
     baseQuery: String,
-    baseFacets: Seq[String] = Seq.empty
+    baseFacets: Seq[String] = Seq.empty,
+    alwaysFacets: Seq[String] = Seq.empty
 ) {
   import PrimoIdDiscovery.{FacetJoin, encode}
 
@@ -537,8 +542,9 @@ case class PrimoTenant(
   def titleCutsStayInSet: Boolean = baseFacets.nonEmpty || PrimoIdDiscovery.selectsWholeView(baseQuery)
 
   def searchUrl(q: String, facets: Seq[String], offset: Int, limit: Int, sort: Option[String] = None): URL = {
+    val allFacets = facets ++ alwaysFacets
     val multiFacets =
-      if (facets.isEmpty) Seq.empty else Seq("multiFacets" -> facets.mkString(FacetJoin))
+      if (allFacets.isEmpty) Seq.empty else Seq("multiFacets" -> allFacets.mkString(FacetJoin))
     val params = viewParams ++ Seq("q" -> q) ++ multiFacets ++ sort.map("sort" -> _) ++ Seq(
       "offset" -> offset.toString,
       "limit" -> limit.toString,
@@ -576,7 +582,8 @@ object PrimoTenant {
       baseQuery = set(d.query).orElse(set(h.query)).getOrElse(
         fail("no base query. Set harvest.query: it is the hub's whole published set.")
       ),
-      baseFacets = splitFacets(d.partitionBaseFacets.getOrElse(""))
+      baseFacets = splitFacets(d.partitionBaseFacets.getOrElse("")),
+      alwaysFacets = splitFacets(d.alwaysFacets.getOrElse(""))
     )
   }
 }
