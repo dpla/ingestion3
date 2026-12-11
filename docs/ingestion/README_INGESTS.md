@@ -179,7 +179,8 @@ Things to know:
   the tolerance short — 0.5% unless `harvest.lookup.maxShortfall` sets another —
   logs a `<HUB> TALLY GAP` warning; more than that fails the harvest.
   `<HUB> TALLY NOT VERIFIED` means the total could not be read and the count was
-  not compared.
+  not compared. A total of zero fails the harvest, usually at the start: the
+  tenant is not answering the hub's query. Re-run when it does.
 - **Requests are rationed.** Ex Libris gives each hub's institution a daily
   allowance shared with the library's own systems (Mississippi 200,000, MWDL
   520,000, Getty 1,000,000; resets at midnight GMT). The harvester stops with a

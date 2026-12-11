@@ -117,7 +117,7 @@ class PrimoSlicePass(
     maxPrefixLength: Int = PrimoSlicePass.DefaultMaxPrefixLength
 ) {
 
-  import PrimoIdDiscovery.{docsOf, messageOf, recordIdOf, sliceTarget, totalOf}
+  import PrimoIdDiscovery.{baseTotalOf, docsOf, messageOf, recordIdOf, searchGaveUp, sliceTarget, totalOf}
   import PrimoSlicePass._
 
   private val logger = LogManager.getLogger(this.getClass)
@@ -157,13 +157,21 @@ class PrimoSlicePass(
     )
   }
 
-  /** Runs the pass to the end. Throws only what `search` or `onDoc` threw. */
+  /** Runs the pass to the end. Throws what `search` or `onDoc` threw, and when the
+    * hub's base query counts no records.
+    */
   def run(): SlicePassResult =
     try {
-      val published = count(baseQuery, Seq.empty)
+      // A request that fails leaves the set unsliced and the lookups to do
+      // the work; a search the tenant abandoned, here, stops the run.
+      val published = count(baseQuery, Seq.empty, baseTotalOf)
       published match {
         case None =>
           unsupported.set(Some("the hub's base query could not be counted"))
+        // Not an empty set read in full, and not a set that cannot be sliced:
+        // a tenant that gives up on the query reports none.
+        case Some(0) =>
+          throw new BaseQueryUnanswered
         case Some(total) if total <= cap.ceiling =>
           submit(read("", Seq.empty, total, "the whole set"))
         case Some(total) =>
@@ -202,9 +210,9 @@ class PrimoSlicePass(
     search(query)
   }
 
-  private def count(q: String, facets: Seq[String]): Option[Int] =
+  private def count(q: String, facets: Seq[String], read: JValue => Option[Int] = totalOf): Option[Int] =
     ask(SliceQuery(q, facets, offset = 0, limit = 1)) match {
-      case Success(json) => totalOf(json)
+      case Success(json) => read(json)
       case Failure(e) =>
         logger.warn(s"$label: count failed for $q ${facets.mkString(" & ")} (${messageOf(e)})")
         None
@@ -388,6 +396,9 @@ class PrimoSlicePass(
     while (full && !failed && rows < total && remaining.hasNext) {
       val offset = remaining.next()
       ask(SliceQuery(q, facets, offset, cap.pageLimit, sort)) match {
+        case Success(json) if searchGaveUp(json) =>
+          logger.warn(s"$label: paging $what was abandoned by the tenant at offset $offset")
+          failed = true
         case Success(json) =>
           val docs = docsOf(json)
           docs.foreach { doc =>

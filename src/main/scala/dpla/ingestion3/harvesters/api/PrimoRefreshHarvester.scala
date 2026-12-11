@@ -154,7 +154,7 @@ class PrimoRefreshHarvester(
 ) extends ApiHarvester(shortName, conf)
     with SeedsFromPreviousHarvest {
 
-  import PrimoIdDiscovery.{answeredDocs, messageOf, parseIdFile, recordIdOf, shout, totalOf}
+  import PrimoIdDiscovery.{answeredDocs, baseTotalOf, messageOf, parseIdFile, recordIdOf, searchGaveUp, shout, totalOf}
   import scala.jdk.CollectionConverters._
   import PrimoRefreshHarvester._
 
@@ -270,6 +270,10 @@ class PrimoRefreshHarvester(
       ids
     }.getOrElse(Seq.empty)
 
+    // Asked before any other request: slicing, discovery and the tally all
+    // stand on the hub's base query. See `PrimoIdDiscovery.EmptySetMessage`.
+    if (fetchPublishedTotal().contains(0L)) throw new BaseQueryUnanswered
+
     // Records written so far, by the id each reports for itself. A record can
     // be read by several slices, and two seeded ids can be the same record
     // under two names; it is written and counted once, or the tally would
@@ -348,6 +352,7 @@ class PrimoRefreshHarvester(
     // An id named as merged belongs to a group that is already counted.
     val unlisted = queue.count(id => !members.contains(id))
     tallyCheck(fetchPublishedTotal(), countListed() + unlisted, maxShortfall) match {
+      case _: TallyUnanswered => throw new BaseQueryUnanswered
       case TallyShort(message) =>
         logger.warn(
           s"Even if every id still held resolves, the harvest looks unable to reach the hub's " +
@@ -468,6 +473,7 @@ class PrimoRefreshHarvester(
         )
       case TallyUnverified(message) => shout(logger, s"$hub TALLY NOT VERIFIED: $message")
       case TallyShort(message)      => throw new RuntimeException(message)
+      case _: TallyUnanswered       => throw new BaseQueryUnanswered
     }
 
     // Flush and close the Avro writer before Spark reads the file (issue #760).
@@ -623,14 +629,15 @@ class PrimoRefreshHarvester(
 
   /** One request of the slicing pass. A refusal is not retried: it is the
     * route or an offset past the tenant's cap, which tenants answer with 400,
-    * 401 or 403, and neither changes on a second asking.
+    * 401 or 403, and neither changes on a second asking. A search the tenant
+    * abandoned is, like any other request that got no answer.
     */
   private def sliceSearch(query: SliceQuery): Try[JValue] =
     retried[Try[JValue]] {
       case Failure(e) =>
         val message = messageOf(e)
         !isForbidden(message) && !PrimoIdDiscovery.isRefusal(message)
-      case _ => false
+      case Success(json) => searchGaveUp(json)
     }(searchOnce(tenant.searchUrl(query.q, query.facets, query.offset, query.limit, query.sort)))
 
   /** Stops the harvest while the institution still has requests left today.
@@ -759,7 +766,10 @@ class PrimoRefreshHarvester(
             Try(discovery.run()) match {
               case Success(result) =>
                 if (!result.complete) shout(logger, s"$hub DISCOVERY INCOMPLETE: ${result.summary}")
-              case Failure(e) => failed(e)
+              // Not a failure of discovery's own: the hub's base query has
+              // stopped answering, and nothing after this can see the set.
+              case Failure(e: BaseQueryUnanswered) => throw e
+              case Failure(e)                      => failed(e)
             }
             discovery.loadKnownIds(discovery.idFileNames()).toSeq.sorted
         }
@@ -871,19 +881,34 @@ class PrimoRefreshHarvester(
     * One record is requested; only `info.total` is read. Retried like a lookup,
     * because a single blip here should not decide whether a multi-hour harvest
     * was verified. `None` means the figure could not be had, not that it is zero.
+    *
+    * A total of none is asked for again too, and so is a search the tenant
+    * abandoned, which counts as one: see `PrimoIdDiscovery.EmptySetMessage`.
+    * Once seen it stands unless a later attempt returns a real count. An
+    * attempt that merely fails after it has not taken it back.
     */
-  private def fetchPublishedTotal(): Option[Long] =
-    retried[Option[Long]](_.isEmpty) {
+  private def fetchPublishedTotal(): Option[Long] = {
+    var sawNone = false
+    val last = retried[Option[Long]](_.forall(_ <= 0)) {
       searchOnce(publishedTotalUrl(tenant)) match {
         case Success(json) =>
-          val total = totalOf(json).map(_.toLong)
+          val total = baseTotalOf(json).map(_.toLong)
           if (total.isEmpty) logger.warn("Published-total response carried no usable info.total")
+          else if (total.contains(0L)) {
+            sawNone = true
+            logger.warn(
+              if (searchGaveUp(json)) "Published-total search was abandoned by the tenant and reported a total of 0"
+              else s"Published-total response reported a total of ${total.get}"
+            )
+          }
           total
         case Failure(e) =>
           logger.warn(s"Published-total request failed (${messageOf(e)})")
           None
       }
     }
+    if (last.isEmpty && sawNone) Some(0L) else last
+  }
 
   /** One GET, no hidden retries: see [[PrimoIdDiscovery.readBody]]. Retries
     * belong to the callers of [[retried]], which know which failures are
@@ -1283,6 +1308,9 @@ object PrimoRefreshHarvester {
   /** Short of the hub's total by more than the tolerance. */
   case class TallyShort(message: String) extends TallyOutcome
 
+  /** The hub reported a total of none: it is not answering its base query. */
+  case class TallyUnanswered(message: String) extends TallyOutcome
+
   /** The hub's total could not be obtained, so nothing was compared. */
   case class TallyUnverified(message: String) extends TallyOutcome
 
@@ -1290,9 +1318,10 @@ object PrimoRefreshHarvester {
     *
     * Only a shortfall can fail: holding more than the total is what a
     * collection that shrank during the run looks like, and the records are
-    * real. An unobtainable or non-positive total is reported as unverified
-    * rather than treated as a failure -- the lookups themselves succeeded, and
-    * discarding them because one count request did not is the worse outcome.
+    * real. An unobtainable total is reported as unverified rather than
+    * treated as a failure -- the lookups themselves succeeded, and discarding
+    * them because one count request did not is the worse outcome. A total of
+    * none is a failure: see `PrimoIdDiscovery.EmptySetMessage`.
     */
   def tallyCheck(
       published: Option[Long],
@@ -1305,11 +1334,7 @@ object PrimoRefreshHarvester {
           s"harvested records were not compared against it. The harvest stands, but its " +
           s"completeness is unconfirmed."
       )
-    case Some(total) if total <= 0 =>
-      TallyUnverified(
-        s"the hub reported a published total of $total, which is not a usable target. The " +
-          s"${Utils.formatNumber(harvested)} harvested records were not compared against it."
-      )
+    case Some(total) if total <= 0 => TallyUnanswered(PrimoIdDiscovery.EmptySetMessage)
     case Some(total) =>
       val shortfall = total - harvested
       val counts =

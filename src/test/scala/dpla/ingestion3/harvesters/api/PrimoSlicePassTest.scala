@@ -397,6 +397,11 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     tenant.asked.asScala.exists(_.startsWith("title,")) shouldBe false
   }
 
+  it should "not take a count of none for an empty set read in full" in {
+    // What a tenant that gives up on the base query reports, with a 200.
+    a[BaseQueryUnanswered] should be thrownBy run(Seq.empty)
+  }
+
   it should "read the half of a range it could count when the other half could not be" in {
     val records = for (y <- 1900 to 1907; i <- 1 to 20) yield Rec(s"h$y-$i", s"${words(i % 10)} $i", Some(y))
     val inner = new Tenant(records, cap)
@@ -410,6 +415,34 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
     read.nonEmpty shouldBe true
     result.complete shouldBe false
     result.shortfalls.mkString should include("could not be counted")
+  }
+
+  it should "not read a search the tenant abandoned as a range with nothing in it" in {
+    // A 200 with a total of 0, told from "nothing matched" by its local count.
+    val records = for (y <- 1900 to 1907; i <- 1 to 20) yield Rec(s"g$y-$i", s"${words(i % 10)} $i", Some(y))
+    val inner = new Tenant(records, cap)
+    val abandoning = new Tenant(records, cap) {
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit == 1 && query.facets.exists(_.contains("TO 9999]")) && !query.facets.exists(_.contains("[0 TO")))
+          Success(parse("""{"info":{"totalResultsLocal":-1,"total":0},"docs":[]}"""))
+        else inner.search(query)
+    }
+    val (_, result, _) = run(records, Some(abandoning))
+    result.complete shouldBe false
+    result.shortfalls.mkString should include("could not be counted")
+  }
+
+  it should "not take an abandoned page for the end of a slice's rows" in {
+    val records = (1 to 30).map(i => Rec(f"p$i%03d", s"${words(i % 10)} $i", Some(1950)))
+    val inner = new Tenant(records, cap)
+    val abandoning = new Tenant(records, cap) {
+      override def search(query: SliceQuery): Try[JValue] =
+        if (query.limit > 1) Success(parse("""{"info":{"totalResultsLocal":-1,"total":0},"docs":[]}"""))
+        else inner.search(query)
+    }
+    val (read, result, _) = run(records, Some(abandoning))
+    read shouldBe Set.empty
+    result.complete shouldBe false
   }
 
   it should "ask again for a prefix that counted zero when the parts fall short" in {
