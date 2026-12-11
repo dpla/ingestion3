@@ -855,7 +855,11 @@ on each harvest like any other id that is not found.
   any lookups are made;
 - any lookup that neither resolved nor came back absent;
 - three consecutive 403s (our egress is no longer accepted);
-- fewer than half the seeded ids resolving;
+- fewer than half the seeded ids resolving. An id that `alwaysFacets` leaves
+  out counts as not resolving, on purpose: a wrong clause there (an `include`
+  that matches nothing) empties every lookup, and this is what stops that
+  publishing. Excluding more than half of what a hub already holds therefore
+  needs a new seed (`harvest.seed`) for the first run after the change;
 - **the tally check**: the record count is compared with the tenant's own
   `info.total` for `harvest.query`. Up to `maxShortfall` short logs a
   `<HUB> TALLY GAP` warning and the harvest stands; more than that fails it. If
