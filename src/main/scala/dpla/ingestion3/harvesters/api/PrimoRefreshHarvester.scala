@@ -631,14 +631,26 @@ class PrimoRefreshHarvester(
     * route or an offset past the tenant's cap, which tenants answer with 400,
     * 401 or 403, and neither changes on a second asking. A search the tenant
     * abandoned is, like any other request that got no answer.
+    *
+    * An abandoned search that was seen is what is returned if the attempts
+    * after it only failed. It says more than the failure does: on the hub's
+    * base query it stops the run, where a failed count merely leaves the set
+    * unsliced.
     */
-  private def sliceSearch(query: SliceQuery): Try[JValue] =
-    retried[Try[JValue]] {
+  private def sliceSearch(query: SliceQuery): Try[JValue] = {
+    var abandoned: Option[Try[JValue]] = None
+    val last = retried[Try[JValue]] {
       case Failure(e) =>
         val message = messageOf(e)
         !isForbidden(message) && !PrimoIdDiscovery.isRefusal(message)
       case Success(json) => searchGaveUp(json)
-    }(searchOnce(tenant.searchUrl(query.q, query.facets, query.offset, query.limit, query.sort)))
+    } {
+      val answer = searchOnce(tenant.searchUrl(query.q, query.facets, query.offset, query.limit, query.sort))
+      if (answer.toOption.exists(searchGaveUp)) abandoned = Some(answer)
+      answer
+    }
+    if (last.isFailure) abandoned.getOrElse(last) else last
+  }
 
   /** Stops the harvest while the institution still has requests left today.
     * See [[PrimoQuota]]: the allowance is shared with the library's own

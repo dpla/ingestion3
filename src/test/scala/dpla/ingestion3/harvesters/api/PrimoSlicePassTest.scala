@@ -433,16 +433,20 @@ class PrimoSlicePassTest extends AnyFlatSpec with Matchers {
   }
 
   it should "not take an abandoned page for the end of a slice's rows" in {
+    // The slice fits under the ceiling, so it is read in other orders only if
+    // its first pass is known to have been broken off. Read as an empty page,
+    // the abandoned one would end the pass with nothing read and no retry.
     val records = (1 to 30).map(i => Rec(f"p$i%03d", s"${words(i % 10)} $i", Some(1950)))
     val inner = new Tenant(records, cap)
     val abandoning = new Tenant(records, cap) {
       override def search(query: SliceQuery): Try[JValue] =
-        if (query.limit > 1) Success(parse("""{"info":{"totalResultsLocal":-1,"total":0},"docs":[]}"""))
+        if (query.limit > 1 && query.sort.isEmpty)
+          Success(parse("""{"info":{"totalResultsLocal":-1,"total":0},"docs":[]}"""))
         else inner.search(query)
     }
     val (read, result, _) = run(records, Some(abandoning))
-    read shouldBe Set.empty
-    result.complete shouldBe false
+    read shouldBe records.map(_.id).toSet
+    result.complete shouldBe true
   }
 
   it should "ask again for a prefix that counted zero when the parts fall short" in {
