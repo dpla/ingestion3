@@ -632,10 +632,8 @@ class PrimoRefreshHarvester(
     * 401 or 403, and neither changes on a second asking. A search the tenant
     * abandoned is, like any other request that got no answer.
     *
-    * An abandoned search that was seen is what is returned if the attempts
-    * after it only failed. It says more than the failure does: on the hub's
-    * base query it stops the run, where a failed count merely leaves the set
-    * unsliced.
+    * An abandoned search that was seen is what is returned unless a later
+    * attempt got a real answer: see [[PrimoRefreshHarvester.afterAbandonment]].
     */
   private def sliceSearch(query: SliceQuery): Try[JValue] = {
     var abandoned: Option[Try[JValue]] = None
@@ -649,7 +647,7 @@ class PrimoRefreshHarvester(
       if (answer.toOption.exists(searchGaveUp)) abandoned = Some(answer)
       answer
     }
-    if (last.isFailure) abandoned.getOrElse(last) else last
+    afterAbandonment(last, abandoned)
   }
 
   /** Stops the harvest while the institution still has requests left today.
@@ -1325,6 +1323,19 @@ object PrimoRefreshHarvester {
 
   /** The hub's total could not be obtained, so nothing was compared. */
   case class TallyUnverified(message: String) extends TallyOutcome
+
+  /** What a retried request comes to, given its last attempt and an abandoned
+    * search seen on an earlier one.
+    *
+    * The abandoned search stands unless the last attempt counted something.
+    * It says more than a failure does, or than a 200 with no count in it: on
+    * the hub's base query it stops the run, where a count that could not be
+    * read merely leaves the set unsliced and the harvest to go on.
+    */
+  def afterAbandonment(last: Try[JValue], abandoned: Option[Try[JValue]]): Try[JValue] = last match {
+    case Success(json) if PrimoIdDiscovery.totalOf(json).isDefined => last
+    case _                                                         => abandoned.getOrElse(last)
+  }
 
   /** Compares the harvest's record count against the hub's published total.
     *
