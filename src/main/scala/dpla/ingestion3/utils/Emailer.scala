@@ -252,7 +252,7 @@ object Emailer {
     val zipped_logs =
       s"$mapOutput/_LOGS/logs.zip" // FIXME provider-date-mapping-logs.zip
 
-    val body = emailBody(_summary)
+    val body = emailBody(_summary, harvestTallySection(mapOutput).toList)
 
     val attachment: Option[File] = zip(zipped_logs, mapOutput) match {
       case Some(z) => if (z.length() < 7485760) Some(z) else None
