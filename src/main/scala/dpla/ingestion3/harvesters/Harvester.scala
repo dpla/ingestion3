@@ -19,6 +19,11 @@ abstract class Harvester {
 
   def cleanUp(): Unit = ()
 
+  /** Figures about the run for the harvest's `_MANIFEST`, beside its record
+    * count. Read once `harvest` has returned.
+    */
+  def manifestNotes: Map[String, String] = Map.empty
+
 }
 
 object Harvester {

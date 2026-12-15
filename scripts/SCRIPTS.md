@@ -882,6 +882,14 @@ on each harvest like any other id that is not found.
   `<HUB> TALLY GAP` warning and the harvest stands; more than that fails it. If
   the total cannot be read after retries the harvest stands but logs
   `<HUB> TALLY NOT VERIFIED` — treat that run's completeness as unconfirmed.
+  The figures are kept with the harvest, in its `_MANIFEST`: `Published total`,
+  `Harvested of published`, `Tally gap`, `Tally gap percent` and
+  `Merged records` (records written beyond those the total counts, which the
+  hub merges with another and does not list). `Tally gap: not verified` stands
+  for a total that could not be read. The Slack "harvest complete" message
+  repeats them (`harvest_tally_note` in `common.sh`), and the partner summary
+  email gains a "Harvest Completeness" section, which `Emailer` reads from the
+  manifest of the harvest the mapping names as its `Input`.
 
 Discovery problems are warnings, not failures, because discovery is additive:
 `<HUB> DISCOVERY GAP` (more than the window has passed since the last complete

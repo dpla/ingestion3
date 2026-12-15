@@ -294,6 +294,20 @@ EOF
     run_test "write_delivery_marker: nothing for harvests without an s3 Endpoint" \
         "$base bash -c 'source \"$common_sh\" && write_delivery_marker \"$tmpdir/h-oai\" \"$tmpdir/j2\" && write_delivery_marker \"$tmpdir/h-local\" \"$tmpdir/j3\" && write_delivery_marker \"$tmpdir/missing\" \"$tmpdir/j3\" && [ ! -e \"$tmpdir/j2/_DELIVERY\" ] && [ ! -e \"$tmpdir/j3/_DELIVERY\" ]'"
 
+    # harvest_tally_note: the Primo harvester's tally, as a Slack phrase.
+    mkdir -p "$tmpdir/h-tally" "$tmpdir/h-unverified"
+    printf 'Activity: Harvest\nRecord count: 1051518\nPublished total: 972059\nHarvested of published: 971958\nTally gap: 101\nTally gap percent: 0.010\nMerged records: 79560\n' > "$tmpdir/h-tally/_MANIFEST"
+    printf 'Activity: Harvest\nRecord count: 10\nHarvested of published: 10\nTally gap: not verified\n' > "$tmpdir/h-unverified/_MANIFEST"
+
+    run_test "harvest_tally_note: reports the gap against the published total" \
+        "$base bash -c 'source \"$common_sh\" && [ \"\$(harvest_tally_note \"$tmpdir/h-tally/_MANIFEST\")\" = \"; 971958 of 972059 published, 101 short (0.010%)\" ]'"
+
+    run_test "harvest_tally_note: says when the total was not verified" \
+        "$base bash -c 'source \"$common_sh\" && [ \"\$(harvest_tally_note \"$tmpdir/h-unverified/_MANIFEST\")\" = \"; published total not verified\" ]'"
+
+    run_test "harvest_tally_note: nothing for a harvest with no tally or no manifest" \
+        "$base bash -c 'source \"$common_sh\" && [ -z \"\$(harvest_tally_note \"$tmpdir/h-oai/_MANIFEST\")\" ] && [ -z \"\$(harvest_tally_note \"$tmpdir/missing/_MANIFEST\")\" ]'"
+
     rm -rf "$tmpdir"
 }
 

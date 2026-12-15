@@ -4,6 +4,7 @@ import com.amazonaws.regions.Regions
 import com.amazonaws.services.simpleemail._
 import com.amazonaws.services.simpleemail.model._
 import dpla.ingestion3.confs.i3Conf
+import dpla.ingestion3.harvesters.HarvestTally
 import net.lingala.zip4j.ZipFile
 import net.lingala.zip4j.model.{ExcludeFileFilter, ZipParameters}
 
@@ -159,7 +160,7 @@ object Emailer {
       .filter(p => new File(p).exists())
       .map(formatMergeStats)
 
-    val body = emailBody(_summary, mergeSection)
+    val body = emailBody(_summary, List(harvestTallySection(mapOutput), mergeSection).flatten)
 
     val attachment: Option[File] = zip(zipped_logs, mapOutput) match {
       case Some(z) => if (z.length() < 7485760) Some(z) else None
@@ -172,6 +173,26 @@ object Emailer {
       text       = body,
       attachment = attachment
     )
+  }
+
+  /** The harvest's comparison with the hub's published total, for hubs whose
+    * harvester takes one (see [[HarvestTally]]). The mapping's `_MANIFEST`
+    * names the harvest it read as `Input`, and that harvest's `_MANIFEST`
+    * holds the figures. None when either is missing or not a local file.
+    */
+  private[utils] def harvestTallySection(mapOutput: String): Option[String] = {
+    def manifest(dir: String): Option[Map[String, String]] =
+      scala.util.Try {
+        val source = Source.fromFile(s"$dir/_MANIFEST")
+        try HarvestTally.parse(source.getLines().toList)
+        finally source.close()
+      }.toOption
+    for {
+      mapping <- manifest(mapOutput)
+      harvest <- mapping.get("Input")
+      figures <- manifest(harvest.stripSuffix("/"))
+      section <- HarvestTally.report(figures)
+    } yield section
   }
 
   /**
@@ -247,7 +268,7 @@ object Emailer {
     )
   }
 
-  private def emailBody(summaryFile: String, mergeSection: Option[String] = None): String = {
+  private def emailBody(summaryFile: String, extraSections: List[String] = Nil): String = {
     // READ in _SUMMARY file
     val source: BufferedSource = Source.fromFile(summaryFile)
     val lines =
@@ -258,11 +279,10 @@ object Emailer {
       }
     // The last five lines of the mapping _SUMMARY reference local log file paths
     // that are meaningless to external recipients, so we drop them.
-    // The merge delete stats section (NARA only) is appended after the mapping
-    // summary so the normal output comes first, with the extra stats at the end.
-    val mergePart = mergeSection.map(s => List(s)).getOrElse(Nil)
+    // The extra sections (a Primo hub's harvest tally, NARA's merge stats) are
+    // appended after the mapping summary so the normal output comes first.
     List
-      .concat(List("<pre>"), prefix, lines.dropRight(5), mergePart, suffix, List("</pre>"))
+      .concat(List("<pre>"), prefix, lines.dropRight(5), extraSections, suffix, List("</pre>"))
       .mkString("\n")
   }
 
