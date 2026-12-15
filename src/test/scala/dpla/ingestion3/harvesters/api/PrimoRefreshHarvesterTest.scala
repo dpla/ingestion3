@@ -3,7 +3,10 @@ package dpla.ingestion3.harvesters.api
 import dpla.ingestion3.confs.{Discovery, Harvest, Lookup, i3Conf}
 import dpla.ingestion3.utils.Utils
 import org.json4s.jackson.JsonMethods.parse
+import org.json4s.JValue
 import org.scalatest.flatspec.AnyFlatSpec
+
+import scala.util.{Failure, Success, Try}
 
 /** Unit tests for the pure parts of [[PrimoRefreshHarvester]].
   *
@@ -438,6 +441,27 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     assert(MinResolvedFraction > 0.0 && MinResolvedFraction <= 1.0)
   }
 
+  // ── afterAbandonment ───────────────────────────────────────────────────────
+
+  "afterAbandonment" should "keep an abandoned search unless a later attempt counted something" in {
+    val abandoned: Try[JValue] = Success(parse("""{"info":{"totalResultsLocal":-1,"total":0},"docs":[]}"""))
+    val counted: Try[JValue] = Success(parse("""{"info":{"total":975272},"docs":[{}]}"""))
+    val countedNone: Try[JValue] = Success(parse("""{"info":{"totalResultsLocal":0,"total":0},"docs":[]}"""))
+    val noCount: Try[JValue] = Success(parse("""{"message":"upstream error"}"""))
+    val failed: Try[JValue] = Failure(new RuntimeException("timed out"))
+
+    // Abandoned, then only failures or answers with no count in them.
+    assert(afterAbandonment(failed, Some(abandoned)) eq abandoned)
+    assert(afterAbandonment(noCount, Some(abandoned)) eq abandoned)
+    assert(afterAbandonment(abandoned, Some(abandoned)) eq abandoned)
+    // A real answer replaces it, a count of none included.
+    assert(afterAbandonment(counted, Some(abandoned)) eq counted)
+    assert(afterAbandonment(countedNone, Some(abandoned)) eq countedNone)
+    // Nothing was abandoned: the last attempt is the answer, whatever it is.
+    assert(afterAbandonment(failed, None) eq failed)
+    assert(afterAbandonment(noCount, None) eq noCount)
+  }
+
   // ── tallyCheck ─────────────────────────────────────────────────────────────
 
   "tallyCheck" should "pass when the harvest holds every published record" in {
@@ -478,10 +502,13 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     assert(tallyCheck(None, 101417L).isInstanceOf[TallyUnverified])
   }
 
-  it should "not accept a zero or negative total as a target" in {
-    // A zero total would otherwise read as "harvested more than published".
-    assert(tallyCheck(Some(0L), 101417L).isInstanceOf[TallyUnverified])
-    assert(tallyCheck(Some(-1L), 101417L).isInstanceOf[TallyUnverified])
+  it should "fail on a total of none, which is a tenant not answering and not an empty hub" in {
+    // MWDL, December 2026: the whole-view query timed out and returned 0 with
+    // a 200. Read as "harvested more than published", or as unverified, a
+    // harvest of old ids alone would stand.
+    assert(tallyCheck(Some(0L), 101417L).isInstanceOf[TallyUnanswered])
+    assert(tallyCheck(Some(0L), 0L).isInstanceOf[TallyUnanswered])
+    assert(tallyCheck(Some(0L), 101417L).message.contains("not answering"))
   }
 
   it should "state both counts and the gap in its message" in {
