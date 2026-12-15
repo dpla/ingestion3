@@ -204,6 +204,20 @@ class MwdlMappingTest extends AnyFlatSpec {
     )
   }
 
+  it should "keep a language that no code beside it repeats" in {
+    def languages(value: String) =
+      extractor.language(withDisplay("language", value))
+    assert(
+      languages("eng; American Sign Language") ===
+        Seq("eng", "American Sign Language").map(nameOnlyConcept)
+    )
+    assert(
+      languages("English; eng; en; American Sign Language") ===
+        Seq("eng", "American Sign Language").map(nameOnlyConcept)
+    )
+    assert(languages("eng; en; Navajo") === Seq("eng", "Navajo").map(nameOnlyConcept))
+  }
+
   private def places(values: String*) = extractor.place(withDisplay("lds02", values: _*))
 
   it should "map a place's name, link and coordinates from lds02" in {
@@ -397,6 +411,29 @@ class MwdlMappingTest extends AnyFlatSpec {
         Seq(URI("https://creativecommons.org/licenses/by-nc/4.0/"))
     )
     assert(edmRights("All rights reserved.") === Seq())
+  }
+
+  it should "read two rights URIs written with a semicolon between them as two" in {
+    val record = withDisplay(
+      "rights",
+      "http://rightsstatements.org/vocab/InC/1.0/;https://creativecommons.org/licenses/by/4.0/"
+    )
+    assert(
+      extractor.edmRights(record) === Seq(
+        URI("http://rightsstatements.org/vocab/InC/1.0/"),
+        URI("https://creativecommons.org/licenses/by/4.0/")
+      )
+    )
+  }
+
+  it should "give no original id when nothing follows the last colon of the original source id" in {
+    // The source code alone would be the same id for every such record.
+    Seq("oai:example:", "oai:example: ").foreach { original =>
+      val record = Document(
+        parse(s"""{"pnx": {"control": {"originalsourceid": ["$original"]}, "display": {"source": ["DIGCOLL_BYU_12"]}}}""")
+      )
+      assert(extractor.originalId(record) === None)
+    }
   }
 
   it should "report a rights URI once when a record states it twice" in {

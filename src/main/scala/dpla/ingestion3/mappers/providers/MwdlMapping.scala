@@ -77,6 +77,8 @@ class MwdlMapping
     *
     * A record missing either half gets no id and fails mapping, which is the
     * intent: it must not be published under an id that will not be stable.
+    * That includes an `originalsourceid` with nothing after its last colon:
+    * the source code alone would be one id for every such record.
     */
   override def originalId(implicit data: Document[JValue]): ZeroToOne[String] =
     for {
@@ -84,8 +86,9 @@ class MwdlMapping
       original <- extractStrings(
         unwrap(data) \ "pnx" \ "control" \ "originalsourceid"
       ).headOption.map(_.trim)
-      if source.nonEmpty && original.nonEmpty
-    } yield source + original.substring(original.lastIndexOf(':') + 1)
+      recordId = original.substring(original.lastIndexOf(':') + 1).trim
+      if source.nonEmpty && recordId.nonEmpty
+    } yield source + recordId
 
   // SourceResource mapping
 
@@ -133,17 +136,24 @@ class MwdlMapping
     *
     * The language enrichment resolves each form separately and keeps what it
     * was given as the code, so mapping all three would publish English three
-    * times, once with the code "English" and once with "en". Where a value
-    * includes three-letter codes, those are the language as ISO 639 names it
-    * and the other forms repeat them, so only the codes are kept. A value with
-    * no such code ("English; American Sign Language") is kept in full.
+    * times, once with the code "English" and once with "en". A three-letter
+    * code is the language as ISO 639 names it, so the code is kept and the
+    * two forms that repeat it are left out: the name written just before it,
+    * and a one- or two-letter form just after it.
+    *
+    * Nothing else is taken to be a repeat. A name that does not stand just
+    * before a code is a language of its own ("eng; American Sign Language"),
+    * and a value with no code is kept in full.
     */
   override def language(data: Document[JValue]): Seq[SkosConcept] =
     display(data, "language")
       .flatMap { value =>
-        val forms = value.splitAtDelimiter(";").toSeq
-        val codes = forms.filter(languageCode.matches)
-        if (codes.nonEmpty) codes else forms
+        val forms = value.splitAtDelimiter(";").toIndexedSeq
+        def isCode(i: Int) = forms.isDefinedAt(i) && languageCode.matches(forms(i))
+        forms.indices.collect {
+          case i if isCode(i)                                               => forms(i)
+          case i if !isCode(i + 1) && !(forms(i).length <= 2 && isCode(i - 1)) => forms(i)
+        }
       }
       .distinct
       .map(nameOnlyConcept)
@@ -295,6 +305,7 @@ class MwdlMapping
     * (a reproductions page, a contact address) are not rights URIs. What is
     * found is handed on as found, so the shared edmRights normalization and
     * validation still report an `https`, a `www` or an unknown statement.
+    * A semicolon ends a URI: two written with one between them are two.
     */
   override def edmRights(data: Document[JValue]): ZeroToMany[URI] =
     rightsValues(data)
@@ -367,7 +378,7 @@ class MwdlMapping
   private val placeEdges = """^[\s,]+|[\s,]+$""".r
   private val trailingPunctuation = "[.,;:)\\]]+$".r
   private val rightsUriInText =
-    """https?://(?:www\.)?(?:rightsstatements\.org|creativecommons\.org)/[^\s"<>]+""".r
+    """https?://(?:www\.)?(?:rightsstatements\.org|creativecommons\.org)/[^\s"<>;]+""".r
 
   def agent: EdmAgent = EdmAgent(
     name = Some("Mountain West Digital Library"),
