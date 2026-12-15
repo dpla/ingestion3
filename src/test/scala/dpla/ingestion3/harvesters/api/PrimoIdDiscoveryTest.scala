@@ -120,13 +120,14 @@ class PrimoIdDiscoveryTest extends AnyFlatSpec with Matchers {
       settle(Map("any,contains,**" -> scala.util.Success(abandoned), "title,contains,**" -> scala.util.Success(nothingFound)))
   }
 
-  it should "leave the choice open when the second query's request fails" in {
-    val (t, asked, warnings) = settle(
-      Map("any,contains,**" -> scala.util.Success(abandoned), "title,contains,**" -> scala.util.Failure(new RuntimeException("timed out")))
-    )
-    t shouldBe wholeView
-    asked shouldBe WholeViewQueries
-    warnings shouldBe empty
+  it should "stop the run when a none is followed by a request that fails, or by an answer with no count" in {
+    // The none stands until a count takes it back. Returned unsettled, the
+    // tenant would carry no trace of it, and a later check whose own request
+    // failed would let the run go on, and discovery record itself complete.
+    Seq(scala.util.Failure(new RuntimeException("timed out")), scala.util.Success(parse("""{"docs":[]}"""))).foreach { second =>
+      a[BaseQueryUnanswered] should be thrownBy
+        settle(Map("any,contains,**" -> scala.util.Success(abandoned), "title,contains,**" -> second))
+    }
   }
 
   it should "ask nothing of a hub that sets its own base query" in {

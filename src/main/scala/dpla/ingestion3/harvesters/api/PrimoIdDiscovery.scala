@@ -570,11 +570,13 @@ case class PrimoTenant(
     * large view abandons the all-fields wildcard and still answers the
     * title-field one. The spellings are tried in order and the first that
     * returns a count is kept. A spelling is passed over only when the tenant
-    * answered it with a total of none; a request that failed says nothing
-    * about the spelling, so the first stands unsettled and the checks on the
-    * base query judge it. If the tenant answers every spelling with none,
-    * that is the base query counting zero, and it stops the run here: left to
-    * a later check, the zero would be lost if that check's own request failed.
+    * answered it with a total of none. If the very first request fails,
+    * nothing has been learned: the first spelling stands unsettled and the
+    * checks on the base query judge it. Once a spelling has been answered
+    * with none, that is the base query counting zero, and only a count from a
+    * later spelling takes it back. Another none, a failed request or an
+    * answer with no count does not, and the run stops here: left to a later
+    * check, the zero would be lost if that check's own request failed.
     *
     * A hub that sets a base query is returned as it is.
     *
@@ -584,8 +586,8 @@ case class PrimoTenant(
     *               the tally target are that much smaller. Lookups by id are
     *               not narrowed to match: an untitled record already held is
     *               still the hub's, and is still fetched
-    * @throws BaseQueryUnanswered if the tenant answers every spelling with a
-    *               total of none
+    * @throws BaseQueryUnanswered if the tenant answered a spelling with a
+    *               total of none and no later spelling returned a count
     */
   def settled(hub: String, search: URL => Try[JValue], warn: String => Unit): PrimoTenant =
     if (!wholeViewUnsettled) this
@@ -604,7 +606,8 @@ case class PrimoTenant(
                     "looked up by id and counted, so the tally can come out that many records too generous."
                 )
               copy(baseQuery = q, wholeViewUnsettled = false)
-            case None => this
+            case None if passedOver.isEmpty => this
+            case None                       => throw new BaseQueryUnanswered
           }
         case _ => throw new BaseQueryUnanswered
       }
