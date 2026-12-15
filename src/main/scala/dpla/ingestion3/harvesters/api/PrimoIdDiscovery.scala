@@ -85,6 +85,9 @@ class PrimoIdDiscovery(
     dataRoot: String,
     // The tenant's paging cap, when the caller has just measured it.
     knownCap: Option[Cap] = None,
+    // The hub's tenant, when the caller has already settled its whole-view
+    // query: see `PrimoTenant.settled`.
+    knownTenant: Option[PrimoTenant] = None,
     // Called before every request this makes. A harvest passes its quota
     // guard, which throws to refuse the request.
     beforeRequest: () => Unit = () => ()
@@ -96,7 +99,15 @@ class PrimoIdDiscovery(
 
   private val d: Discovery = conf.harvest.discovery
 
-  private val tenant: PrimoTenant = PrimoTenant.from(shortName, conf)
+  private val configured: PrimoTenant = knownTenant.getOrElse(PrimoTenant.from(shortName, conf))
+
+  // Lazy: settling the whole-view query is a request, and belongs to the run.
+  // A tenant the caller supplied is used as it stands, settled or not: asking
+  // again could get a different answer, and leave discovery searching one
+  // query while the caller's tally counts another.
+  private lazy val tenant: PrimoTenant =
+    if (knownTenant.isDefined) configured
+    else configured.settled(shortName, url => Try(parse(get(url))), message => logger.warn(message))
 
   private val facetName: String = d.newRecordsFacet.getOrElse(DefaultFacet)
 
@@ -111,7 +122,7 @@ class PrimoIdDiscovery(
 
   // No alphabet, no title cuts: see `PrimoTenant.titleCutsStayInSet`.
   private val alphabet: Seq[String] =
-    if (tenant.titleCutsStayInSet) splitChars(d.partitionAlphabet.getOrElse(DefaultAlphabet)) else Seq.empty
+    if (configured.titleCutsStayInSet) splitChars(d.partitionAlphabet.getOrElse(DefaultAlphabet)) else Seq.empty
 
   private val restMillis: Long =
     (number(shortName, d.restSeconds, "discovery.restSeconds", DefaultRestSeconds)(_.toDouble) * 1000).toLong
@@ -463,7 +474,11 @@ class PrimoIdDiscovery(
 
   /** The view's record count, for the corpus tripwire. */
   private def corpusTotal(): Option[Int] = {
-    val outcome = Try(parse(get(tenant.searchUrl(tenant.baseQuery, Seq.empty, 0, 1)))) match {
+    // Settled outside the Try. A tenant that answers no whole-view query has
+    // to stop the run here; caught, it would leave `tenant` to be settled
+    // afresh by the next thing to read it, on whatever it was told then.
+    val base = tenant
+    val outcome = Try(parse(get(base.searchUrl(base.baseQuery, Seq.empty, 0, 1)))) match {
       case Success(json) => baseTotalOf(json)
       case Failure(e) =>
         logger.warn(s"$shortName: could not count the view (${messageOf(e)})")
@@ -527,6 +542,9 @@ final class BaseQueryUnanswered extends RuntimeException(PrimoIdDiscovery.EmptyS
   * @param apiKey     `harvest.discovery.apiKey`, else `harvest.apiKey`
   * @param baseQuery  the hub's whole published set, before `alwaysFacets`
   *                   narrows it (`harvest.discovery.query`, else `harvest.query`)
+  * @param wholeViewUnsettled the hub gave no base query, so its set is the
+  *                   whole view, and `baseQuery` is only the first way of
+  *                   asking for that: see `settled`
   * @param baseFacets the base query restated as facet clauses, for requests
   *                   where something else has taken over `q`
   *                   (`harvest.discovery.partitionBaseFacets`)
@@ -541,9 +559,60 @@ case class PrimoTenant(
     apiKey: String,
     baseQuery: String,
     baseFacets: Seq[String] = Seq.empty,
-    alwaysFacets: Seq[String] = Seq.empty
+    alwaysFacets: Seq[String] = Seq.empty,
+    wholeViewUnsettled: Boolean = false
 ) {
-  import PrimoIdDiscovery.{FacetJoin, encode}
+  import PrimoIdDiscovery.{FacetJoin, WholeViewQueries, baseTotalOf, encode}
+
+  /** This tenant with the whole-view query it answers, for a hub that gave no
+    * base query. "Every record in the view" has more than one spelling, and
+    * which one a tenant answers is the tenant's business, not the hub's: a
+    * large view abandons the all-fields wildcard and still answers the
+    * title-field one. The spellings are tried in order and the first that
+    * returns a count is kept. A spelling is passed over only when the tenant
+    * answered it with a total of none. If the very first request fails,
+    * nothing has been learned: the first spelling stands unsettled and the
+    * checks on the base query judge it. Once a spelling has been answered
+    * with none, that is the base query counting zero, and only a count from a
+    * later spelling takes it back. Another none, a failed request or an
+    * answer with no count does not, and the run stops here: left to a later
+    * check, the zero would be lost if that check's own request failed.
+    *
+    * A hub that sets a base query is returned as it is.
+    *
+    * @param search one search request, parsed
+    * @param warn   told when a spelling other than the first is in use: it
+    *               cannot see records with no title, so slicing, discovery and
+    *               the tally target are that much smaller. Lookups by id are
+    *               not narrowed to match: an untitled record already held is
+    *               still the hub's, and is still fetched
+    * @throws BaseQueryUnanswered if the tenant answered a spelling with a
+    *               total of none and no later spelling returned a count
+    */
+  def settled(hub: String, search: URL => Try[JValue], warn: String => Unit): PrimoTenant =
+    if (!wholeViewUnsettled) this
+    else {
+      @scala.annotation.tailrec
+      def pick(left: Seq[String], passedOver: Seq[String]): PrimoTenant = left match {
+        case q +: rest =>
+          search(searchUrl(q, Seq.empty, 0, 1)).toOption.flatMap(baseTotalOf) match {
+            case Some(0) => pick(rest, passedOver :+ q)
+            case Some(_) =>
+              if (passedOver.nonEmpty)
+                warn(
+                  s"${hub.toUpperCase} WHOLE VIEW READ AS $q: the tenant returned no count for " +
+                    s"${passedOver.mkString(", ")}. Slicing, discovery and the tally target cannot see a " +
+                    "record this query does not match, such as one with no title. One already held is still " +
+                    "looked up by id and counted, so the tally can come out that many records too generous."
+                )
+              copy(baseQuery = q, wholeViewUnsettled = false)
+            case None if passedOver.isEmpty => this
+            case None                       => throw new BaseQueryUnanswered
+          }
+        case _ => throw new BaseQueryUnanswered
+      }
+      pick(WholeViewQueries, Seq.empty)
+    }
 
   /** Whether a request whose `q` is a title clause still reads only this
     * hub's records. The clause displaces the base query, so it does only if
@@ -568,17 +637,19 @@ case class PrimoTenant(
 
 object PrimoTenant {
 
-  /** Resolves a hub's tenant settings. The view, the key and the base query
-    * have no safe default: they are what makes a request this hub's and not
-    * another's.
+  /** Resolves a hub's tenant settings. The view and the key have no safe
+    * default: they are what makes a request this hub's and not another's. A
+    * hub with no base query publishes its whole view.
     */
   def from(shortName: String, conf: i3Conf): PrimoTenant = {
-    import PrimoIdDiscovery.{DefaultEndpoint, parseViewParams, splitFacets}
+    import PrimoIdDiscovery.{DefaultEndpoint, WholeViewQueries, parseViewParams, splitFacets}
     val h = conf.harvest
     val d = h.discovery
     def set(value: Option[String]) = value.map(_.trim).filter(_.nonEmpty)
     def fail(message: String) = throw new RuntimeException(s"$shortName: $message")
 
+    // None is a hub that publishes its whole view.
+    val baseQuery = set(d.query).orElse(set(h.query))
     val viewParams = parseViewParams(d.viewParams.getOrElse(""))
     if (viewParams.isEmpty)
       fail(
@@ -591,11 +662,10 @@ object PrimoTenant {
       apiKey = set(d.apiKey).orElse(set(h.apiKey)).getOrElse(
         fail("no API key. Set harvest.apiKey (or harvest.discovery.apiKey).")
       ),
-      baseQuery = set(d.query).orElse(set(h.query)).getOrElse(
-        fail("no base query. Set harvest.query: it is the hub's whole published set.")
-      ),
+      baseQuery = baseQuery.getOrElse(WholeViewQueries.head),
       baseFacets = splitFacets(d.partitionBaseFacets.getOrElse("")),
-      alwaysFacets = splitFacets(d.alwaysFacets.getOrElse(""))
+      alwaysFacets = splitFacets(d.alwaysFacets.getOrElse("")),
+      wholeViewUnsettled = baseQuery.isEmpty
     )
   }
 }
@@ -736,6 +806,13 @@ object PrimoIdDiscovery {
     "The hub's base query returned a total of 0. No hub publishes nothing: the tenant is " +
       "not answering that query, so slicing, discovery and the tally check cannot see the set. Refusing " +
       "to go on; re-run when the query returns a count again."
+
+  /** Ways of asking for every record in a view, in the order they are tried
+    * for a hub that sets no base query: see `PrimoTenant.settled`. All fields
+    * first, because it is the only one that matches a record whatever it
+    * lacks. Each must satisfy `selectsWholeView`.
+    */
+  val WholeViewQueries: Seq[String] = Seq("any,contains,**", s"$DefaultPartitionField,contains,**")
 
   /** Whether a base query selects everything in the view, so that a request
     * without it reads the same set: a bare wildcard search (`any,contains,**`).

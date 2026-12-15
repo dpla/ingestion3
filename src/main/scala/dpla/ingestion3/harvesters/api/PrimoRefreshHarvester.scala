@@ -198,7 +198,10 @@ class PrimoRefreshHarvester(
     * executor reports it, and not while the harvester is being constructed.
     */
   private lazy val settings: RefreshSettings = settingsFrom(shortName, conf)
-  private lazy val tenant: PrimoTenant = settings.tenant
+  // For a hub with no base query the first use asks the tenant which
+  // whole-view query it answers: see `PrimoTenant.settled`.
+  private lazy val tenant: PrimoTenant =
+    settings.tenant.settled(shortName, searchOnce, message => logger.warn(message))
 
   /** The previous harvest, or the configured override, if there is either.
     * See THE SEED above.
@@ -655,7 +658,9 @@ class PrimoRefreshHarvester(
     * systems, and spending the last of it breaks them until midnight GMT.
     */
   private def guardQuota(): Unit =
-    PrimoQuota.remainingFor(tenant.apiKey).filter(_ <= settings.quotaReserve).foreach { left =>
+    // The key as configured, not `tenant`: settling `tenant` is itself a
+    // request, and comes through here.
+    PrimoQuota.remainingFor(settings.tenant.apiKey).filter(_ <= settings.quotaReserve).foreach { left =>
       throw new PrimoQuotaReserveReached(
         s"$hub: the institution's daily Primo API allowance is down to " +
           s"$left request(s), at or below the reserve of " +
@@ -768,7 +773,7 @@ class PrimoRefreshHarvester(
     localRoot match {
       case None => Seq.empty // `harvest` has said so: NO LOCAL DATA ROOT
       case Some(root) =>
-        val banked = Try(new PrimoIdDiscovery(shortName, conf, root, cap, () => guardQuota())) match {
+        val banked = Try(new PrimoIdDiscovery(shortName, conf, root, cap, Some(tenant), () => guardQuota())) match {
           case Failure(e) =>
             failed(e)
             Seq.empty

@@ -110,9 +110,9 @@ class PrimoRefreshHarvesterTest extends AnyFlatSpec {
     assertThrows[RuntimeException](settingsFrom("x", confOf(lookup = Lookup(limit = Some("10")))))
   }
 
-  it should "refuse a hub with no view or no base query" in {
+  it should "refuse a hub with no view, and take one with no base query to publish its whole view" in {
     assert(intercept[RuntimeException](settingsFrom("x", confOf(viewParams = None))).getMessage.contains("viewParams"))
-    assert(intercept[RuntimeException](settingsFrom("x", confOf(query = None))).getMessage.contains("harvest.query"))
+    assert(settingsFrom("x", confOf(query = None)).tenant.wholeViewUnsettled)
   }
 
   it should "refuse a lookup query with nowhere to put the id" in {

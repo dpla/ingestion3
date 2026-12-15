@@ -50,12 +50,91 @@ class PrimoIdDiscoveryTest extends AnyFlatSpec with Matchers {
     t.baseFacets shouldBe Seq.empty
   }
 
-  it should "refuse a hub with no view, no key or no base query" in {
+  it should "refuse a hub with no view or no key" in {
     // Without a view every request would hit the tenant's default view --
     // somebody else's records, returned without an error.
     (the[RuntimeException] thrownBy PrimoTenant.from("x", tenantConf(viewParams = None))).getMessage should include("viewParams")
     (the[RuntimeException] thrownBy PrimoTenant.from("x", tenantConf(apiKey = None))).getMessage should include("API key")
-    (the[RuntimeException] thrownBy PrimoTenant.from("x", tenantConf(query = None))).getMessage should include("harvest.query")
+  }
+
+  it should "take a hub with no base query to publish its whole view" in {
+    val t = PrimoTenant.from("x", tenantConf(query = None))
+    t.baseQuery shouldBe "any,contains,**"
+    t.wholeViewUnsettled shouldBe true
+    t.titleCutsStayInSet shouldBe true
+    PrimoTenant.from("x", tenantConf()).wholeViewUnsettled shouldBe false
+    WholeViewQueries.foreach(q => selectsWholeView(q) shouldBe true)
+  }
+
+  // -- whole-view query ------------------------------------------------------
+
+  private val wholeView = PrimoTenant.from("mwdl", tenantConf(query = None))
+
+  /** Settles `wholeView` against a tenant that answers each query as given,
+    * and returns the result with the queries asked and the warnings raised.
+    */
+  private def settle(answers: Map[String, scala.util.Try[org.json4s.JValue]], tenant: PrimoTenant = wholeView) = {
+    val asked = scala.collection.mutable.Buffer.empty[String]
+    val warnings = scala.collection.mutable.Buffer.empty[String]
+    val search = (url: java.net.URL) => {
+      val q = java.net.URLDecoder.decode(url.getQuery.split("&").find(_.startsWith("q=")).get.drop(2), "UTF-8")
+      asked += q
+      answers(q)
+    }
+    (tenant.settled("mwdl", search, warnings += _), asked.toSeq, warnings.toSeq)
+  }
+
+  private def counted(total: Int) = scala.util.Success(parse(s"""{"info":{"totalResultsLocal":$total,"total":$total}}"""))
+
+  "PrimoTenant.settled" should "keep the all-fields query where the tenant answers it" in {
+    val (t, asked, warnings) = settle(Map("any,contains,**" -> counted(140060)))
+    t.baseQuery shouldBe "any,contains,**"
+    t.wholeViewUnsettled shouldBe false
+    asked shouldBe Seq("any,contains,**")
+    warnings shouldBe empty
+  }
+
+  it should "move to the title field when the tenant abandons the all-fields query, and say so" in {
+    val (t, asked, warnings) =
+      settle(Map("any,contains,**" -> scala.util.Success(abandoned), "title,contains,**" -> counted(975742)))
+    t.baseQuery shouldBe "title,contains,**"
+    t.wholeViewUnsettled shouldBe false
+    asked shouldBe Seq("any,contains,**", "title,contains,**")
+    warnings should have size 1
+    warnings.head should include("MWDL WHOLE VIEW READ AS title,contains,**")
+    warnings.head should include("any,contains,**")
+  }
+
+  it should "not read a request that failed as the tenant refusing the query" in {
+    // A timeout says nothing about which query the tenant answers. Moving on
+    // would shrink the set to titled records over a network fault.
+    val (t, asked, _) = settle(Map("any,contains,**" -> scala.util.Failure(new RuntimeException("timed out"))))
+    t shouldBe wholeView
+    asked shouldBe Seq("any,contains,**")
+  }
+
+  it should "stop the run when the tenant answers every query with none" in {
+    // Not left for the published-total check: if that check's own request
+    // then failed, the zero seen here would be gone and the run would go on.
+    a[BaseQueryUnanswered] should be thrownBy
+      settle(Map("any,contains,**" -> scala.util.Success(abandoned), "title,contains,**" -> scala.util.Success(nothingFound)))
+  }
+
+  it should "stop the run when a none is followed by a request that fails, or by an answer with no count" in {
+    // The none stands until a count takes it back. Returned unsettled, the
+    // tenant would carry no trace of it, and a later check whose own request
+    // failed would let the run go on, and discovery record itself complete.
+    Seq(scala.util.Failure(new RuntimeException("timed out")), scala.util.Success(parse("""{"docs":[]}"""))).foreach { second =>
+      a[BaseQueryUnanswered] should be thrownBy
+        settle(Map("any,contains,**" -> scala.util.Success(abandoned), "title,contains,**" -> second))
+    }
+  }
+
+  it should "ask nothing of a hub that sets its own base query" in {
+    val getty = PrimoTenant.from("getty", tenantConf())
+    val (t, asked, _) = settle(Map.empty, getty)
+    t shouldBe getty
+    asked shouldBe empty
   }
 
   it should "give discovery and the harvester the same answer when discovery overrides are set" in {
