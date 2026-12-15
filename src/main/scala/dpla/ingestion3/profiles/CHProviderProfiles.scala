@@ -263,12 +263,21 @@ class MtProfile extends XmlProfile {
   override def getMapping = new MtMapping
 }
 
-/** Mountain West Digital Library
+/** Mountain West Digital Library.
+  *
+  * MWDL moved from Primo Classic to Primo VE in August 2026 and is harvested
+  * by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]]. `i3.conf` names
+  * its view and leaves out its three finding-aid sources
+  * (`harvest.discovery.alwaysFacets`). Those are what MWDL does not give DPLA
+  * (Teresa Hebron, December 2026), and they hold every collection-level
+  * record in the view. The list replaces the exclusions the Primo Classic
+  * harvester applied until August 2026.
   */
-class MwdlProfile extends XmlProfile {
+class MwdlProfile extends JsonProfile {
   type Mapping = MwdlMapping
 
-  override def getHarvester: Class[_ <: Harvester] = classOf[MwdlHarvester]
+  override def getHarvester: Class[_ <: Harvester] =
+    classOf[PrimoRefreshHarvester]
   override def getMapping = new MwdlMapping
 }
 
