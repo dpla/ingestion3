@@ -266,8 +266,10 @@ class MtProfile extends XmlProfile {
 /** Mountain West Digital Library.
   *
   * MWDL moved from Primo Classic to Primo VE in August 2026 and is harvested
-  * by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]]. It is on hold
-  * until that harvest is set up: `i3.conf` has no view or seed for it yet.
+  * by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]]. `i3.conf` names
+  * its view and leaves out its three finding-aid sources
+  * (`harvest.discovery.alwaysFacets`), which MWDL does not give DPLA. The hub
+  * is on hold there until a first harvest of the new API has been checked.
   *
   * The Primo Classic harvester (in use until August 2026) asked Primo to leave
   * six things out, and the VE harvest has to do the same before MWDL is
