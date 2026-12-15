@@ -129,6 +129,20 @@ trait IngestMessageTemplates {
       value = value
     )
 
+  def mappingNoticeMsg(
+      id: String,
+      field: String,
+      message: String,
+      value: String
+  ): IngestMessage =
+    IngestMessage(
+      message = message,
+      level = IngestLogLevel.warn,
+      id = id,
+      field = field,
+      value = value
+    )
+
   def droppedTypeMsg(id: String, value: String): IngestMessage =
     IngestMessage(
       message = "Type value not recognized, dropped",
