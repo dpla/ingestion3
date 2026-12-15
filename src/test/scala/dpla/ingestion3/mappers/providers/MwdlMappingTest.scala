@@ -216,6 +216,24 @@ class MwdlMappingTest extends AnyFlatSpec {
         Seq("eng", "American Sign Language").map(nameOnlyConcept)
     )
     assert(languages("eng; en; Navajo") === Seq("eng", "Navajo").map(nameOnlyConcept))
+    // A name is a repeat by what it says, not by standing before a code.
+    assert(
+      languages("American Sign Language; eng") ===
+        Seq("American Sign Language", "eng").map(nameOnlyConcept)
+    )
+  }
+
+  // Both values are from MWDL records harvested in August 2026.
+  it should "leave out a code's ISO name when the name itself holds a semicolon" in {
+    def languages(value: String) =
+      extractor.language(withDisplay("language", value))
+    assert(languages("Spanish; Castilian; spa; es") === Seq("spa").map(nameOnlyConcept))
+    // "Castillian" is not ISO's spelling, so it is not known to repeat spa
+    // and is passed on as given. Kekchi has no code beside it.
+    assert(
+      languages("Spanish; Castillian; spa; es; Mayan languages; myn; Kekchi") ===
+        Seq("Castillian", "spa", "myn", "Kekchi").map(nameOnlyConcept)
+    )
   }
 
   private def places(values: String*) = extractor.place(withDisplay("lds02", values: _*))

@@ -138,11 +138,18 @@ class MwdlMapping
     * was given as the code, so mapping all three would publish English three
     * times, once with the code "English" and once with "en". A three-letter
     * code is the language as ISO 639 names it, so the code is kept and the
-    * two forms that repeat it are left out: the name written just before it,
-    * and a one- or two-letter form just after it.
+    * forms that repeat it are left out:
     *
-    * Nothing else is taken to be a repeat. A name that does not stand just
-    * before a code is a language of its own ("eng; American Sign Language"),
+    *   - a name that is ISO 639's own name for a code in the same value. The
+    *     name can be more than one form, since it is split at the same
+    *     semicolons: "Spanish; Castilian; spa; es".
+    *   - a one- or two-letter form just after a code. That one goes by
+    *     position, because MWDL's short forms are not all ISO 639-1
+    *     ("German; ger; ge").
+    *
+    * Nothing else is taken to be a repeat. A name that is not the name of a
+    * code beside it is a language of its own, wherever it stands
+    * ("American Sign Language; eng", "...; Mayan languages; myn; Kekchi"),
     * and a value with no code is kept in full.
     */
   override def language(data: Document[JValue]): Seq[SkosConcept] =
@@ -150,9 +157,14 @@ class MwdlMapping
       .flatMap { value =>
         val forms = value.splitAtDelimiter(";").toIndexedSeq
         def isCode(i: Int) = forms.isDefinedAt(i) && languageCode.matches(forms(i))
+        val namesOfCodes = forms.indices
+          .filter(isCode)
+          .flatMap(i => MwdlMapping.languageNames.getOrElse(forms(i).toLowerCase, Set.empty[String]))
+          .toSet
         forms.indices.collect {
-          case i if isCode(i)                                               => forms(i)
-          case i if !isCode(i + 1) && !(forms(i).length <= 2 && isCode(i - 1)) => forms(i)
+          case i if isCode(i) => forms(i)
+          case i if !(forms(i).length <= 2 && isCode(i - 1)) && !namesOfCodes(forms(i).toLowerCase) =>
+            forms(i)
         }
       }
       .distinct
@@ -388,6 +400,22 @@ class MwdlMapping
 }
 
 object MwdlMapping {
+
+  /** ISO 639's names for each three-letter language code, lower-cased, from
+    * the lists the language enrichment reads. A name ISO writes with a
+    * semicolon ("Spanish; Castilian") is held whole and in its parts, as a
+    * value split at semicolons will present it.
+    */
+  lazy val languageNames: Map[String, Set[String]] =
+    Seq("iso639-2.csv", "iso639-3.csv", "deduped-iso639x.csv")
+      .flatMap { file =>
+        val source = scala.io.Source.fromInputStream(getClass.getResourceAsStream(s"/languages/$file"), "UTF-8")
+        try source.getLines().filterNot(_.startsWith("#")).map(_.split(",", 2)).toVector
+        finally source.close()
+      }
+      .collect { case Array(code, name) if code.trim.length == 3 => code.trim.toLowerCase -> name.trim.toLowerCase }
+      .groupMap(_._1)(_._2)
+      .map { case (code, names) => code -> names.flatMap(name => name +: name.split(";").map(_.trim).toSeq).filter(_.nonEmpty).toSet }
 
   /** The name MWDL's site shows for each `pnx.display.source` code, which is
     * the record's data provider.
