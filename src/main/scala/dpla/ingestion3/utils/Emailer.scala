@@ -176,24 +176,16 @@ object Emailer {
   }
 
   /** The harvest's comparison with the hub's published total, for hubs whose
-    * harvester takes one (see [[HarvestTally]]). The mapping's `_MANIFEST`
-    * names the harvest it read as `Input`, and that harvest's `_MANIFEST`
-    * holds the figures. None when either is missing or not a local file.
+    * harvester takes one (see [[HarvestTally]]). The mapping copied the figures
+    * into its own `_MANIFEST` when it read the harvest, so they are here
+    * whether or not the harvest still is. None when there are none.
     */
-  private[utils] def harvestTallySection(mapOutput: String): Option[String] = {
-    def manifest(dir: String): Option[Map[String, String]] =
-      scala.util.Try {
-        val source = Source.fromFile(s"$dir/_MANIFEST")
-        try HarvestTally.parse(source.getLines().toList)
-        finally source.close()
-      }.toOption
-    for {
-      mapping <- manifest(mapOutput)
-      harvest <- mapping.get("Input")
-      figures <- manifest(harvest.stripSuffix("/"))
-      section <- HarvestTally.report(figures)
-    } yield section
-  }
+  private[utils] def harvestTallySection(mapOutput: String): Option[String] =
+    scala.util.Try {
+      val source = Source.fromFile(s"$mapOutput/_MANIFEST")
+      try HarvestTally.parse(source.getLines().toList)
+      finally source.close()
+    }.toOption.flatMap(HarvestTally.report)
 
   /**
     * Parse a NaraMergeUtil _SUMMARY.txt and return a short plain-text section

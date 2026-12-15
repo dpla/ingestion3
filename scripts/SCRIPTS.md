@@ -888,8 +888,10 @@ on each harvest like any other id that is not found.
   hub merges with another and does not list). `Tally gap: not verified` stands
   for a total that could not be read. The Slack "harvest complete" message
   repeats them (`harvest_tally_note` in `common.sh`), and the partner summary
-  email gains a "Harvest Completeness" section, which `Emailer` reads from the
-  manifest of the harvest the mapping names as its `Input`.
+  email gains a "Harvest Completeness" section. The mapping copies the tally
+  lines into its own `_MANIFEST` when it reads the harvest, and `Emailer` reads
+  them from there, so the email can be sent after the harvest has been pruned
+  from the box.
 
 Discovery problems are warnings, not failures, because discovery is additive:
 `<HUB> DISCOVERY GAP` (more than the window has passed since the last complete

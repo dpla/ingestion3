@@ -12,30 +12,27 @@ class EmailerTest extends AnyFlatSpec {
     dir
   }
 
-  "harvestTallySection" should "report the tally of the harvest the mapping read" in {
-    val harvest = dirWithManifest(
-      "Activity: Harvest",
-      "Record count: 1051518",
+  "harvestTallySection" should "report the tally the mapping carried from its harvest" in {
+    val mapping = dirWithManifest(
+      "Activity: Mapping",
+      "Record count: 1,045,177",
+      "Input: /data/mwdl/harvest/pruned-since",
       "Published total: 972059",
       "Harvested of published: 971958",
       "Tally gap: 101",
       "Tally gap percent: 0.010",
       "Merged records: 79560"
     )
-    val mapping = dirWithManifest("Activity: Mapping", s"Input: $harvest/")
     val section = Emailer.harvestTallySection(mapping.toString).get
     assert(section.contains("101 (0.010%)"))
   }
 
-  it should "be absent when the harvest took no tally" in {
-    val harvest = dirWithManifest("Activity: Harvest", "Record count: 5")
-    val mapping = dirWithManifest("Activity: Mapping", s"Input: $harvest")
+  it should "be absent when the mapping carries no tally" in {
+    val mapping = dirWithManifest("Activity: Mapping", "Input: /data/x/harvest/y")
     assert(Emailer.harvestTallySection(mapping.toString).isEmpty)
   }
 
-  it should "be absent when a manifest is missing" in {
-    val mapping = dirWithManifest("Activity: Mapping", "Input: /no/such/harvest")
-    assert(Emailer.harvestTallySection(mapping.toString).isEmpty)
+  it should "be absent when the mapping has no manifest" in {
     assert(Emailer.harvestTallySection("/no/such/mapping").isEmpty)
   }
 }

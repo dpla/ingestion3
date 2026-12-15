@@ -1,6 +1,11 @@
 package dpla.ingestion3.harvesters
 
 import dpla.ingestion3.utils.Utils
+import org.apache.hadoop.conf.Configuration
+import org.apache.hadoop.fs.Path
+
+import scala.io.Source
+import scala.util.Try
 
 /** How a harvest's record count compares with the total its hub publishes,
   * as recorded in the harvest's `_MANIFEST` and reported to the hub.
@@ -49,6 +54,22 @@ object HarvestTally {
       case None => held + (Gap -> NotVerified)
     }
   }
+
+  private val keys = Set(Published, Harvested, Gap, GapPercent, Merged)
+
+  /** The tally lines of the manifest in a harvest directory, local or in S3,
+    * for the mapping that reads the harvest to copy into its own manifest.
+    * The hub's summary is written from the mapping, sometimes long after the
+    * harvest has been pruned from the machine, so the tally travels with it.
+    * Empty when the harvest has no manifest or took no tally.
+    */
+  def carriedFrom(harvestDir: String, hadoop: Configuration): Map[String, String] =
+    Try {
+      val path = new Path(harvestDir, "_MANIFEST")
+      val source = Source.fromInputStream(path.getFileSystem(hadoop).open(path), "UTF-8")
+      try parse(source.getLines().toList).filter { case (key, _) => keys(key) }
+      finally source.close()
+    }.getOrElse(Map.empty)
 
   /** The `Key: value` lines of a manifest, as a map. */
   def parse(manifest: Iterable[String]): Map[String, String] =

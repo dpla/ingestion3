@@ -35,6 +35,26 @@ class HarvestTallyTest extends AnyFlatSpec {
     assert(m === Map("Activity" -> "Harvest", "Input" -> "s3://bucket/a/b", "Tally gap" -> "not verified"))
   }
 
+  "carriedFrom" should "take only the tally lines of a harvest's manifest" in {
+    val dir = java.nio.file.Files.createTempDirectory("harvest-tally-test")
+    val lines = notes(Some(972059L), 971958L, 1051518L) ++ Map("Activity" -> "Harvest", "Record count" -> "1051518")
+    java.nio.file.Files.write(
+      dir.resolve("_MANIFEST"),
+      lines.map { case (k, v) => s"$k: $v" }.mkString("\n").getBytes("UTF-8")
+    )
+    val hadoop = new org.apache.hadoop.conf.Configuration()
+    assert(carriedFrom(dir.toString, hadoop) === notes(Some(972059L), 971958L, 1051518L))
+    assert(carriedFrom(s"$dir/", hadoop) === notes(Some(972059L), 971958L, 1051518L))
+  }
+
+  it should "be empty for a harvest with no tally or no manifest" in {
+    val dir = java.nio.file.Files.createTempDirectory("harvest-tally-test")
+    val hadoop = new org.apache.hadoop.conf.Configuration()
+    assert(carriedFrom(dir.toString, hadoop).isEmpty)
+    java.nio.file.Files.write(dir.resolve("_MANIFEST"), "Activity: Harvest\nRecord count: 5".getBytes("UTF-8"))
+    assert(carriedFrom(dir.toString, hadoop).isEmpty)
+  }
+
   "report" should "give the hub its figures" in {
     val text = report(notes(Some(972059L), 971958L, 1051518L)).get
     assert(text.contains("Harvest Completeness"))
