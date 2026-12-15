@@ -102,8 +102,12 @@ class PrimoIdDiscovery(
   private val configured: PrimoTenant = knownTenant.getOrElse(PrimoTenant.from(shortName, conf))
 
   // Lazy: settling the whole-view query is a request, and belongs to the run.
+  // A tenant the caller supplied is used as it stands, settled or not: asking
+  // again could get a different answer, and leave discovery searching one
+  // query while the caller's tally counts another.
   private lazy val tenant: PrimoTenant =
-    configured.settled(shortName, url => Try(parse(get(url))), message => logger.warn(message))
+    if (knownTenant.isDefined) configured
+    else configured.settled(shortName, url => Try(parse(get(url))), message => logger.warn(message))
 
   private val facetName: String = d.newRecordsFacet.getOrElse(DefaultFacet)
 
@@ -563,16 +567,21 @@ case class PrimoTenant(
     * title-field one. The spellings are tried in order and the first that
     * returns a count is kept. A spelling is passed over only when the tenant
     * answered it with a total of none; a request that failed says nothing
-    * about the spelling, and leaves the choice to the next run. If none
-    * returns a count the first stands, and the checks on the base query stop
-    * the run.
+    * about the spelling, so the first stands unsettled and the checks on the
+    * base query judge it. If the tenant answers every spelling with none,
+    * that is the base query counting zero, and it stops the run here: left to
+    * a later check, the zero would be lost if that check's own request failed.
     *
     * A hub that sets a base query is returned as it is.
     *
     * @param search one search request, parsed
     * @param warn   told when a spelling other than the first is in use: it
-    *               cannot see records with no title, so the set and the tally
-    *               target are that much smaller
+    *               cannot see records with no title, so slicing, discovery and
+    *               the tally target are that much smaller. Lookups by id are
+    *               not narrowed to match: an untitled record already held is
+    *               still the hub's, and is still fetched
+    * @throws BaseQueryUnanswered if the tenant answers every spelling with a
+    *               total of none
     */
   def settled(hub: String, search: URL => Try[JValue], warn: String => Unit): PrimoTenant =
     if (!wholeViewUnsettled) this
@@ -586,13 +595,14 @@ case class PrimoTenant(
               if (passedOver.nonEmpty)
                 warn(
                   s"${hub.toUpperCase} WHOLE VIEW READ AS $q: the tenant returned no count for " +
-                    s"${passedOver.mkString(", ")}. Records this query cannot match, such as any with no " +
-                    "title, are outside this harvest and outside its tally target."
+                    s"${passedOver.mkString(", ")}. Slicing, discovery and the tally target cannot see a " +
+                    "record this query does not match, such as one with no title. One already held is still " +
+                    "looked up by id and counted, so the tally can come out that many records too generous."
                 )
               copy(baseQuery = q, wholeViewUnsettled = false)
             case None => this
           }
-        case _ => this
+        case _ => throw new BaseQueryUnanswered
       }
       pick(WholeViewQueries, Seq.empty)
     }

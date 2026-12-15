@@ -113,9 +113,17 @@ class PrimoIdDiscoveryTest extends AnyFlatSpec with Matchers {
     asked shouldBe Seq("any,contains,**")
   }
 
-  it should "leave the first query standing when the tenant answers none, so the zero check stops the run" in {
-    val (t, asked, warnings) =
-      settle(Map("any,contains,**" -> scala.util.Success(abandoned), "title,contains,**" -> scala.util.Success(abandoned)))
+  it should "stop the run when the tenant answers every query with none" in {
+    // Not left for the published-total check: if that check's own request
+    // then failed, the zero seen here would be gone and the run would go on.
+    a[BaseQueryUnanswered] should be thrownBy
+      settle(Map("any,contains,**" -> scala.util.Success(abandoned), "title,contains,**" -> scala.util.Success(nothingFound)))
+  }
+
+  it should "leave the choice open when the second query's request fails" in {
+    val (t, asked, warnings) = settle(
+      Map("any,contains,**" -> scala.util.Success(abandoned), "title,contains,**" -> scala.util.Failure(new RuntimeException("timed out")))
+    )
     t shouldBe wholeView
     asked shouldBe WholeViewQueries
     warnings shouldBe empty
