@@ -11,7 +11,7 @@ Scripts are grouped by purpose. Run from repo root (e.g. `./scripts/ingest.sh ma
 | **scripts/** (root) | Core pipeline, batch, S3, monitoring | `ingest.sh`, `harvest.sh`, `remap.sh`, `mapping.sh`, `enrich.sh`, `jsonl.sh`, `auto-ingest.sh`, `batch-ingest.sh`, `s3-sync.sh`, `common.sh`, `ingest-watchdog.sh`, `generate_hub_stats.py`, `export_item_attribution.py` |
 | **scripts/communication/** | Schedule, email, Slack | `schedule.sh`, `send-ingest-email.sh`, `notify-harvest-failure.sh`, `send-harvest-failure-email.py` |
 | **scripts/delete/** | Record removal | `delete-by-id.sh`, `delete-from-jsonl.sh`, `delete-from-jsonl.py` |
-| **scripts/harvest/** | Harvest helpers, NARA, Community Webs, SI, VA | `nara-ingest.sh`, `community-webs-export.sh`, `community-webs-ingest.sh`, `community-webs-validate-jsonl.py`, `fix-si.sh`, `harvest-va.sh` |
+| **scripts/harvest/** | Harvest helpers, NARA, Tennessee delta, Community Webs, SI, VA | `nara-ingest.sh`, `tn-delta-ingest.sh`, `community-webs-export.sh`, `community-webs-ingest.sh`, `community-webs-validate-jsonl.py`, `fix-si.sh`, `harvest-va.sh` |
 | **scripts/mississippi/** | One-off Mississippi Primo enumeration and verification, run by hand; not part of the pipeline | `msharvest.py`, `msrefresh.py` |
 | **scripts/status/** | Status and sync checks | `ingest-status.sh`, `check-jsonl-sync.sh`, `monitor-pipeline.sh`, `monitor-remap.sh`, `hub-info.sh`, `s3-latest.sh`, `staged-report.sh`, `oai-harvest-watch.sh`, `watch-oai-harvest.py`, `watch-oai-harvest-pages.py` |
 
@@ -31,6 +31,7 @@ Scripts are grouped by purpose. Run from repo root (e.g. `./scripts/ingest.sh ma
 | `auto-ingest.sh` | Automated monthly ingestion | `./scripts/auto-ingest.sh [--hub=<hub>]` |
 | `batch-ingest.sh` | Run pipeline for multiple hubs | `./scripts/batch-ingest.sh <hub1> <hub2>...` |
 | `harvest/nara-ingest.sh` | NARA delta ingest pipeline | `./scripts/harvest/nara-ingest.sh <nara-export.zip>` |
+| `harvest/tn-delta-ingest.sh` | Tennessee delta ingest: re-harvest only the listed OAI sets, merge into the last harvest, run the rest of the pipeline | `./scripts/harvest/tn-delta-ingest.sh` (sets in `DELTA_SETS` at the top of the script) |
 | `harvest/community-webs-export.sh` | Export Community Webs SQLite DB to JSONL/ZIP | `./scripts/harvest/community-webs-export.sh [--db=PATH]` |
 | `harvest/community-webs-ingest.sh` | Community Webs ingest: export + harvest (+ optional full pipeline) | `./scripts/harvest/community-webs-ingest.sh [--full]` |
 | `communication/schedule.sh` | Query hub ingest schedules | `./scripts/communication/schedule.sh [month\|hub]` |
@@ -189,6 +190,7 @@ watchdog automatically.
 | `SLACK_BOT_TOKEN` | Bot token for Slack `chat.postMessage` API |
 | `SLACK_CHANNEL` | Channel ID to post to (default: `C02HEU2L3` = `#tech-alerts`) |
 | `SLACK_MIRROR_WEBHOOK` | Optional Incoming Webhook URL for a second workspace; every `slack_notify` / watchdog / orchestrator message is also posted there (best-effort) |
+| `TEAMS_MIRROR_WEBHOOK` | Optional Microsoft Teams channel webhook (Workflows app); the same messages are also posted there as Teams cards, converted by `scheduler/orchestrator/teams.py` (best-effort) |
 
 ### ingest.sh - Full Pipeline
 
@@ -222,17 +224,18 @@ fi
 
 #### File hubs: which delivery is harvested
 
-For a hub with `harvest.type = "file"` and an `s3://` endpoint, `ingest.sh` and `harvest.sh` don't harvest the i3.conf endpoint as written. They harvest the **newest dated delivery** in the bucket it names, so i3.conf only needs the bucket (e.g. `florida.harvest.endpoint = "s3://dpla-hub-fl/"`). An endpoint that still names a dated folder or file works too: only its bucket is used. Hubs with a local-path endpoint (ct, community-webs, virginias, ...) are unaffected.
+For a hub with `harvest.type = "file"` and an `s3://` endpoint, `ingest.sh` and `harvest.sh` don't harvest the i3.conf endpoint as written. They harvest the **newest delivery** in the bucket it names, so i3.conf only needs the bucket (e.g. `florida.harvest.endpoint = "s3://dpla-hub-fl/"`). An endpoint that still names a dated folder or file works too: only its bucket is used. Hubs with a local-path endpoint (ct, community-webs, virginias, ...) are unaffected.
 
-Deliveries can be dated folders (`2026-11-02/`, `20261102/`, `11022026/`) or dated files (`SSDN-2026-11-03.jsonl`). Folders and files are compared by the date in their name. Entries with no date in their name are ignored.
+Deliveries can be dated folders (`2026-11-02/`, `20261102/`, `11022026/`) or files (`SSDN-2026-11-03.jsonl`). Each is dated by the date in its name. As a fallback, a **file** with no date in its name (`SSDN-2026-Q4-submission.jsonl`) is dated by when it was uploaded to S3, so the most recently added one wins; on the same day, a dated name wins. **Folders** with no date in their name (`archive/`) are never picked, since S3 listings give them no date and old files moved into one would look new. They're listed in the log and in the Slack message when the harvest stops; to harvest one, use `FILE_DELIVERY` (below).
 
 | Newest delivery | What happens |
 |---|---|
+| Older than (or the same age as) a different delivery the newest JSONL snapshot was built from | The harvest **fails** before starting: there's nothing newer. This stops a later run going back to an older delivery after a newer one was harvested with `FILE_DELIVERY`. If that delivery's date can't be worked out, it also fails and asks for `FILE_DELIVERY`. |
 | From the current month | Harvested. Rerunning in the same month is fine. |
 | From an earlier month, not published yet | Harvested, with a Slack warning that it's from an earlier month. |
 | From an earlier month, already published | The harvest **fails** before starting: there's no new delivery. |
-| None (empty bucket, no dated entries), the bucket can't be listed, or no endpoint in i3.conf | The harvest **fails** before starting: there's nothing to harvest. |
-| From an earlier month, and the hub's JSONL in `dpla-master-dataset` can't be listed (e.g. access denied) | The harvest **fails** before starting, rather than risk re-publishing it. |
+| None (empty bucket, or only undated folders), the bucket can't be listed, or no endpoint in i3.conf | The harvest **fails** before starting: there's nothing to harvest. |
+| Any, when the hub's JSONL in `dpla-master-dataset` can't be listed (e.g. access denied) | The harvest **fails** before starting, rather than risk re-publishing it. |
 
 "Already published" means the delivery is in the hub's **newest JSONL snapshot** in `s3://dpla-master-dataset/<hub>/jsonl/`, the one the index rebuild reads (sparkindexer takes each hub's last snapshot in sort order). Harvests aren't checked: a harvest isn't necessarily published, and harvests made before `ingest.sh` began syncing each step aren't in S3.
 
@@ -243,6 +246,8 @@ To harvest a specific delivery anyway (e.g. to re-publish one that's already in 
 ```bash
 FILE_DELIVERY=s3://dpla-hub-ohio/2026-09-16/ ./scripts/ingest.sh ohio
 ```
+
+From your machine, `ingest_pipeline_python/3_launch_ingest.py <hub> --delivery s3://…` does the same on EC2. This is also the way to harvest an undated folder, or a delivery in a subfolder, which the search never picks.
 
 This skips the search and the already-published check. The harvest reads a temporary copy of i3.conf pointing at the chosen delivery; i3.conf itself is never changed. The logic is in `ingest_pipeline_python/helper_scripts/resolve_file_delivery.py`, called through `resolve_file_delivery` in `common.sh`. To see what each file hub's next harvest would pick without running anything, use `python3 ingest_pipeline_python/helper_scripts/file_deliveries.py [--month N]`.
 
@@ -334,6 +339,53 @@ Tests: `./scripts/tests/test-nara-gate.sh`.
 `--force-sync` downloads only the **single latest** merged base harvest from S3
 (~34 GB) rather than the full historical prefix. Only the most recent base is
 needed since each merged harvest is a complete snapshot of all NARA records.
+
+### tn-delta-ingest.sh - Tennessee Delta Ingest
+
+Tennessee sometimes asks for only some sets to be re-harvested: the ones they
+changed, plus any new ones. This harvests just those sets and keeps every other
+set as it was in the last harvest. Located in `scripts/harvest/`.
+
+The sets are `DELTA_SETS` at the top of the script; update it for each delta
+ingest. `TN_DELTA_SETS=<set,set,...>` overrides it for one run.
+
+```bash
+./scripts/harvest/tn-delta-ingest.sh --dry-run
+./scripts/harvest/tn-delta-ingest.sh
+./scripts/harvest/tn-delta-ingest.sh --skip-ingest   # stop after the merge
+```
+
+Steps:
+
+1. Checks every set against the endpoint's `ListSets` and stops on any it
+   doesn't list. Warns about sets missing from `tn.harvest.setlist`: the next
+   full harvest will drop them unless they're added to i3.conf.
+2. Picks the base: the newest tn harvest with `_SUCCESS`, on the box or in S3
+   (`s3://dpla-master-dataset/tennessee/harvest/`), downloading it if it's only
+   in S3. `--base=<dir>` overrides.
+3. Harvests just those sets (a temp copy of i3.conf with the setlist replaced)
+   into `$DPLA_DATA/tn/delta/<run id>/`.
+4. Merges with `dpla.ingestion3.utils.OaiSetDeltaMergeUtil` into a new
+   `$DPLA_DATA/tn/harvest/<timestamp>-tn-OriginalRecord.avro`:
+   - a base record is kept if it's in at least one set that wasn't re-harvested;
+     a record only in re-harvested sets is dropped (the delta has it if it's
+     still published)
+   - a base record with no set is kept
+   - when an id is in both, the delta copy wins
+   - a record's sets come from the `setSpec`s in its stored OAI header and the
+     set it was harvested from (`<about><request set=...>`)
+
+   The merge fails, writing nothing, if a set had records in the base but none
+   in the delta, since that would drop the whole set. If the set really is empty
+   now, rerun with `--allow-emptied-sets`. `_SUMMARY` in the output has the
+   counts, with base and delta records for each re-harvested set.
+5. Syncs the merged harvest to S3 (`ingest.sh --skip-harvest` doesn't).
+6. Runs `ingest.sh tn --skip-harvest`: mapping, enrichment, JSON-L, the >5%
+   safety check, S3 sync and the hub email. `--skip-email` and `--skip-s3-sync`
+   are passed on.
+
+Tests: `./scripts/tests/test-tn-delta-ingest.sh` (set check and base selection)
+and `sbt "testOnly dpla.ingestion3.utils.OaiSetDeltaMergeUtilTest"` (merge rules).
 
 ### schedule.sh - Query Schedules
 
@@ -668,17 +720,65 @@ The Primo Search API caps how deep one query can page: `offset + limit <= 2000`
 as documented, 2,999 in practice for Getty, and 500 for Mississippi, whose key is
 served on the guest tier. An offset-paging harvester therefore returns the first
 few hundred or few thousand records **and reports success** — which is how a 98%
-Getty shortfall reached production in February 2026. `PrimoRefreshHarvester`
-instead looks up every known record id directly, one record per request, with no
-offset involved.
+Getty shortfall reached production in February 2026.
 
-**A hub needs two things in `i3.conf`: its view and its base query.**
+`PrimoRefreshHarvester` works in three steps:
+
+1. **Slice.** `PrimoSlicePass` cuts the hub's published set into slices one
+   query can page — by creation date, then by title prefix to any depth — and
+   writes every record on every page. A page is one request for many records,
+   so this costs about a tenth of the requests of looking each record up
+   (about 0.09 per record, measured on MWDL in December 2026). The `newrecords`
+   discovery pass runs with it. Ids slicing reads that are held nowhere else
+   are banked to `<hub>/discovery/sliced-*.ids`, so a run that fails later does
+   not lose them. A tenant that cannot be sliced is recognised
+   from its own counts, in about 40 requests, and logs `<HUB> NOT SLICED`.
+   Getty is one. No hub needs configuring for this.
+2. **Look up.** Every id held that step 1 did not return is looked up directly,
+   one record per request, with no offset involved: the previous harvest's ids,
+   ids banked by discovery, and ids that records read so far name as merged
+   with them. An id that returns nothing is not dropped on that one answer: it
+   goes on `<hub>/discovery/_NOT_FOUND.tsv` and is asked for again by later
+   harvests until it is found. Nothing is retired automatically; the list
+   records how many harvests in a row each id has been missing from.
+3. **Compare.** What was read is checked against the hub's published total,
+   counting a group of merged records once, as the hub does.
+
+Two things about step 2 are easy to miss. A tenant that merges duplicate-looking
+records lists **one record per group** in search results, so slicing never sees
+the others; on MWDL that hid 7% of one source. The listed record names them
+(`pnx.display.dedupmemberids`) and each is looked up. And the published total
+counts groups, so the tally counts them the same way: it checks that every
+group was reached, and says nothing about whether every merged record was.
+
+A title slice replaces the hub's base query in the request, so it is only used
+when `partitionBaseFacets` restates that query or the query is a bare wildcard
+(the whole view). Otherwise the harvest logs `<HUB> NOT CUT BY TITLE` and
+slices by date alone, or not at all if dates do not divide the set.
+
+**The request allowance.** Ex Libris counts every request against a daily
+allowance that belongs to the hub's whole institution — all its keys, the
+library's own integrations included — and resets it at midnight GMT. When it is
+spent, everything is refused with a 429 until then. Measured in December 2026:
+Mississippi 200,000 a day, MWDL 520,000, Getty 1,000,000. The harvester reads
+what is left from each response (`X-Exl-Api-Remaining`) and stops itself, with
+an error naming `harvest.quota.reserve`, while that many requests remain.
+Re-run after midnight GMT. Every request of a harvest is behind that guard,
+discovery's included. It goes by what the last response reported, so requests
+already on their way when it trips still go: the reserve can be passed by up
+to one request per worker.
+
+**A hub needs one thing in `i3.conf`, its view, and a second if it publishes
+less than the whole of it: its base query** (and `partitionBaseFacets`, below,
+when that query narrows the view, or `alwaysFacets` when the set is narrowed by
+something a query cannot say).
 Everything else the tenant differs on is worked out against it on each run,
 because none of it can be relied on to stay put — Ex Libris changed the paging
 cap twice in 2026 — and because what works on one tenant does not on the next.
 
 | Worked out per run | How |
 |--------------------|-----|
+| How the whole view is asked for, for a hub with no `harvest.query` | `any,contains,**` is asked for a count. If the tenant answers with a total of none, which is what a large view does when it abandons the search, `title,contains,**` is asked. The first to return a count is the hub's base query for the run. Moving to the title field logs `<HUB> WHOLE VIEW READ AS title,contains,**`: slicing, discovery and the tally target then cannot see a record with no title. One already held is still looked up by id and counted, so the tally can come out that many records too generous. If the first request fails, nothing is chosen and the usual checks on the base query apply. Once `any,contains,**` has been answered with none, only a count from `title,contains,**` lets the run go on: another none, or a request that fails, stops it there, as for any base query that counts zero. |
 | How one record is asked for | The lookup forms in `LookupCandidates` are tried on a sample of ids already held; the first to return the very record asked for leads. An id it does not find is tried on the other forms before it is believed gone. (Seen so far: one tenant answers `rid,exact,<id>`, another only a keyword search on the id's bare number.) |
 | How deep one query may page | A configured cap is tried; if the tenant refuses it, or none is set, the deepest offset served is found by bisection and the cap derived from it. A refused configured cap logs `<HUB> PAGING CAP CHANGED`. |
 | Which `newrecords` window to read | The narrowest that reaches back to the last complete discovery run — a week, on the weekly schedule — or the widest if there is no such run. |
@@ -686,16 +786,20 @@ cap twice in 2026 — and because what works on one tenant does not on the next.
 
 | Key | Purpose | Getty | Mississippi |
 |-----|---------|-------|-------------|
-| `harvest.query` | **Required.** The hub's whole published set; the tally target | `facet_local5,exact,DPLA` | `any,contains,**` |
+| `harvest.query` | The hub's whole published set; with `alwaysFacets`, the tally target. **Leave it unset for a hub that publishes its whole view**: the query for that is worked out per run (above). A whole-view query written here is used as written, with no second form tried | `facet_local5,exact,DPLA` | `any,contains,**` |
 | `harvest.discovery.viewParams` | **Required.** The Primo view | `vid=DPLA,...` | `vid=01USM_INST:MDL,...` |
-| `harvest.discovery.partitionBaseFacets` | The base query restated as facets; added to every lookup and every title-prefix slice. **Needed whenever `harvest.query` narrows the view** | `facet_local5,include,DPLA` | unset |
+| `harvest.discovery.partitionBaseFacets` | The base query restated as facets; added to every lookup and every title-prefix slice. **Needed whenever `harvest.query` narrows the view**: without it lookups see the whole view, and nothing is cut by title | `facet_local5,include,DPLA` | unset |
+| `harvest.discovery.alwaysFacets` | Facets added to **every** request, the count of the whole set included, joined by `\|,\|`. For narrowing a set in a way the tenant has no `q` form for, such as leaving a source out (MWDL: `facet_data_source,exclude,DIGCOLL_BYU_25\|,\|...`). Check each clause against the tenant before relying on it: a facet it does not know is ignored without an error | unset | unset |
 | `harvest.discovery.maxOffset` / `pageLimit` | Paging cap, as a hint to try first | `1999` / `1000` | `400` / `100` |
 | `harvest.lookup.query` (+ `digitsOnly`, `limit`) | Pins the lookup form instead of finding it | unset | unset |
-| `harvest.lookup.workers` | Concurrent lookups | default `6` | default |
+| `harvest.lookup.workers` | Concurrent requests, slicing and lookups alike | default `12` | default |
+| `harvest.slice.enabled` | Override: `false` forces a harvest by lookups alone, for a tenant whose slicing misbehaves in a way its counts do not show | unset | unset |
+| `harvest.quota.reserve` | Requests of the institution's daily allowance to leave unspent | default `20000` | default |
 | `harvest.lookup.maxShortfall` | Tally tolerance | default `0.005` | default |
 
-**Where the ids come from.** The seed is the previous harvest plus every id
-banked by discovery:
+**Where the ids for step 2 come from.** The seed is the previous harvest plus
+every id banked by discovery. A hub whose set can be sliced needs no seed for
+its first run; one that cannot does (`harvest.seed`).
 
 - *Previous harvest.* The harvester lists `$DPLA_DATA/<hub>/harvest/` and takes
   the newest directory carrying a `_SUCCESS` marker. Each run's output is the
@@ -720,6 +824,11 @@ before the next one restores from S3
 whatever is missing: banked ids always (`restore_discovery_ids`), and the newest
 complete harvest only when the box holds none (`restore_seed_harvest`).
 `discover.sh` restores banked ids before each run and uploads them after.
+The list of ids not found (`_NOT_FOUND.tsv`) travels with the id files, but
+it is rewritten by every harvest, so S3's copy is folded into the box's
+(`merge_not_found_list`) and never copied over it. If S3's copy cannot be read,
+the box's list is not uploaded until it has been: a `_NOT_FOUND.unmerged`
+file on the box marks that. A harvest that cannot save the list fails.
 In both directions the id files travel first and `_LAST_COMPLETE_RUN` only once
 they have all arrived (`restore_discovery_ids`, `upload_discovery_ids`): that
 marker is what lets the next run narrow its window, so it must never be
@@ -727,8 +836,8 @@ anywhere ahead of the ids it vouches for.
 `prune-hub-data.sh` never touches `discovery/` and always keeps the newest
 harvests.
 
-**A hub's first run needs a seed handed to it**, because there is no id-keyed
-harvest to find. Set `<hub>.harvest.seed` to a harvest activity directory or a
+**A hub that cannot be sliced needs a seed handed to it for its first run**,
+because there is no id-keyed harvest to find. Set `<hub>.harvest.seed` to a harvest activity directory or a
 newline-delimited id file ending `.txt` or `.ids` — the extension is the only
 signal, so a `.csv` would be handed to the Avro reader and fail. Remove the
 override once a harvest has completed. Use it for first runs and for backfilling
@@ -737,16 +846,37 @@ from a specific older harvest, never for routine ingests.
 **A record that leaves the published set is dropped.** Where a hub's base query
 has a facet form (`partitionBaseFacets`), every lookup carries it, so a record
 whose id still resolves but which the hub no longer publishes to DPLA reads as
-gone.
+gone. The same goes for a record that `alwaysFacets` leaves out: an id already
+held from a source that is later excluded is not found, and is asked for again
+on each harvest like any other id that is not found.
 
 **What stops a bad harvest from publishing:**
 
 - a seed that would fall short of the hub's published total by more than
   `maxShortfall` even if every id resolved — checked with one request before
   any lookups are made;
-- any lookup that neither resolved nor came back absent;
+- a published total of zero for `harvest.query`, wherever it is read: before
+  any other request, when slicing starts, before the lookups and at the end.
+  No hub publishes nothing; it is what a tenant reports when it gives up on
+  the query (MWDL's whole-view query did, for days in December 2026, with a
+  200). Slicing, discovery and the tally all stand on that query, so the
+  harvest stops; re-run when the query counts again. A discovery run on its
+  own (`discover.sh`) stops the same way, and is not recorded as complete;
+- any lookup that neither resolved nor came back absent. A search the tenant
+  abandoned is one of these, though it looks like "absent": Primo VE stops a
+  search at 30 seconds and answers 200 with a total of 0 and no records, and
+  only `info.totalResultsLocal` of -1 (0 for a search that found nothing)
+  says so. Every count and every list of records is checked for it, so an
+  abandoned search is a request that failed. In a harvest it is asked again,
+  then reported: a slice that could not be counted or read in full
+  (`SLICING INCOMPLETE`), or a lookup that did not resolve, which stops the
+  harvest. In discovery it makes the run incomplete;
 - three consecutive 403s (our egress is no longer accepted);
-- fewer than half the seeded ids resolving;
+- fewer than half the seeded ids resolving. An id that `alwaysFacets` leaves
+  out counts as not resolving, on purpose: a wrong clause there (an `include`
+  that matches nothing) empties every lookup, and this is what stops that
+  publishing. Excluding more than half of what a hub already holds therefore
+  needs a new seed (`harvest.seed`) for the first run after the change;
 - **the tally check**: the record count is compared with the tenant's own
   `info.total` for `harvest.query`. Up to `maxShortfall` short logs a
   `<HUB> TALLY GAP` warning and the harvest stands; more than that fails it. If
@@ -774,8 +904,13 @@ Their offline tests are `scripts/tests/test-mississippi-scripts.py`, run by
 switched on, the in-harvest pass is the only one it gets, and a quarterly cadence
 sits right on the edge of the 90-day window.
 
-**This is a workaround with real gaps:**
+**This is a workaround with real gaps**, most of them on a hub that cannot be
+sliced, where a record enters only through the seed or `newrecords`:
 
+- On a hub that can be sliced, a tenant that merges duplicate-looking records
+  hides the merged ones from search and from the published total. They are
+  found only when a record that was read names them. One we have never held,
+  that nothing read names, is missed and no check notices.
 - `newrecords` only flags records that are new to Primo. A record that already
   existed and was later added to what the hub publishes to DPLA is never in the
   window. Measured on Getty in November 2026: 65 long-standing Rosetta records

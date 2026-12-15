@@ -263,7 +263,7 @@ EOF
 
     run_test "resolve_file_delivery: ok sets HARVEST_CONF to the resolved copy" \
         "$base STUB_OUT='RESULT=ok\nDELIVERY=s3://dpla-hub-ohio/2026-11-02/\nCURRENT_MONTH=no\n' \
-         bash -c 'source \"$common_sh\" && resolve_file_delivery ohio && [ \"\$HARVEST_CONF\" != \"\$I3_CONF\" ] && [ \"\$(cat \"\$HARVEST_CONF\")\" = resolved ] && [ \"\$FILE_DELIVERY_URI\" = s3://dpla-hub-ohio/2026-11-02/ ] && [ \"\$FILE_DELIVERY_CURRENT\" = no ] && rm -f \"\$HARVEST_CONF\"'"
+         bash -c 'source \"$common_sh\" && resolve_file_delivery ohio && [ \"\$HARVEST_CONF\" != \"\$I3_CONF\" ] && [[ \"\$HARVEST_CONF\" == *.conf ]] && [ \"\$(cat \"\$HARVEST_CONF\")\" = resolved ] && [ \"\$FILE_DELIVERY_URI\" = s3://dpla-hub-ohio/2026-11-02/ ] && [ \"\$FILE_DELIVERY_CURRENT\" = no ] && rm -f \"\$HARVEST_CONF\"'"
 
     run_test "resolve_file_delivery: already published returns 3, no temp conf left" \
         "$base STUB_OUT='RESULT=published\nDELIVERY=s3://dpla-hub-ohio/2026-09-16/\nLAST_SNAPSHOT=20260920_101010-ohio-MAP3_1.IndexRecord.jsonl\n' STUB_RC=3 \
@@ -330,6 +330,7 @@ test_syntax() {
         "harvest/fix-si.sh"
         "harvest/harvest-va.sh"
         "harvest/nara-ingest.sh"
+        "harvest/tn-delta-ingest.sh"
         "status/check-jsonl-sync.sh"
         "status/ingest-status.sh"
         "status/monitor-pipeline.sh"
@@ -411,6 +412,7 @@ test_common_sourcing() {
         "harvest/fix-si.sh"
         "harvest/harvest-va.sh"
         "harvest/nara-ingest.sh"
+        "harvest/tn-delta-ingest.sh"
         "status/check-jsonl-sync.sh"
     )
     
@@ -455,6 +457,7 @@ test_help_outputs() {
         "delete/delete-from-jsonl.sh"
         "ingest.sh"
         "harvest/nara-ingest.sh"
+        "harvest/tn-delta-ingest.sh"
         "communication/schedule.sh"
     )
     
@@ -728,6 +731,40 @@ STUB
         "rm -f '$stubdir/log'; env PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' SLACK_MIRROR_WEBHOOK=https://hooks.example/mirror \
          bash -c 'source \"$common_sh\" && slack_mirror \"<!here> <@U0ABC123> <!subteam^S0GRP123> <!subteam^S0GRP456|@ops> done <https://example.org|link>\"' && grep -q ': \\\"done <https://example.org|link>\\\"' '$stubdir/log' && ! grep -q -e '!here' -e 'U0ABC123' -e subteam '$stubdir/log'"
 
+    run_test "slack_notify also posts a converted card to TEAMS_MIRROR_WEBHOOK" \
+        "rm -f '$stubdir/log'; env -u SLACK_BOT_TOKEN -u SLACK_TOKEN -u SLACK_MIRROR_WEBHOOK PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' TEAMS_MIRROR_WEBHOOK=https://teams.example/hook \
+         bash -c 'source \"$common_sh\" && slack_notify \":x: *failed* for \\\`hub\\\`\"' && grep -q '^https://teams.example/hook\$' '$stubdir/log' && grep -q 'AdaptiveCard' '$stubdir/log' && grep -q '\*\*failed\*\* for hub' '$stubdir/log'"
+
+    run_test "slack_notify does not call Teams when TEAMS_MIRROR_WEBHOOK is unset" \
+        "rm -f '$stubdir/log'; env -u TEAMS_MIRROR_WEBHOOK PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' SLACK_BOT_TOKEN=xoxb-test \
+         bash -c 'source \"$common_sh\" && slack_notify hello' && ! grep -q 'AdaptiveCard' '$stubdir/log'"
+
+    # slack_notify_resilient (ingest.sh) retries a failed primary post once. The
+    # retry must not send the mirrors a second time.
+    cat > "$stubdir/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >> "$CURL_LOG"
+case "$*" in
+    # Reject the first chat.postMessage (this call is already in the log).
+    *chat.postMessage*) [ "$(grep -c chat.postMessage "$CURL_LOG")" -gt 1 ] && echo '{"ok":true}' || echo '{"ok":false}' ;;
+    *) echo '{"ok":true}' ;;
+esac
+STUB
+    chmod +x "$stubdir/curl"
+    # ingest.sh runs a pipeline when sourced, so lift just the function out of it.
+    cat > "$stubdir/resilient.sh" <<'RUNNER'
+#!/usr/bin/env bash
+source "$1"
+eval "$(awk '/^slack_notify_resilient\(\) \{/,/^\}/' "$2")"
+sleep() { :; }   # skip the pause before the retry
+slack_notify_resilient hello
+RUNNER
+
+    run_test "slack_notify_resilient retries the primary post without re-sending the mirrors" \
+        "rm -f '$stubdir/log'; env PATH='$stubdir':\"\$PATH\" CURL_LOG='$stubdir/log' I3_HOME='$stubdir' SLACK_BOT_TOKEN=xoxb-test SLACK_MIRROR_WEBHOOK=https://hooks.example/mirror TEAMS_MIRROR_WEBHOOK=https://teams.example/hook \
+         bash '$stubdir/resilient.sh' '$common_sh' '$SCRIPTS_DIR/ingest.sh' \
+         && [ \"\$(grep -c chat.postMessage '$stubdir/log')\" = 2 ] && [ \"\$(grep -cx 'https://hooks.example/mirror' '$stubdir/log')\" = 1 ] && [ \"\$(grep -cx 'https://teams.example/hook' '$stubdir/log')\" = 1 ]"
+
     rm -rf "$stubdir"
 }
 
@@ -879,6 +916,7 @@ test_scripts_use_run_entry() {
         "harvest.sh"
         "discover.sh"
         "jsonl.sh"
+        "harvest/tn-delta-ingest.sh"
     )
     
     for script in "${scripts[@]}"; do
@@ -938,6 +976,7 @@ test_referenced_script_paths() {
         "status/ingest-status.sh"
         "status/check-jsonl-sync.sh"
         "harvest/nara-ingest.sh"
+        "harvest/tn-delta-ingest.sh"
         "harvest/community-webs-ingest.sh"
         "harvest/community-webs-export.sh"
         "harvest/fix-si.sh"
@@ -1550,6 +1589,12 @@ main() {
     if [[ -f "$TEST_DIR/test-resolve-file-delivery.py" ]]; then
         run_test "resolve_file_delivery.py tests" "python3 '$TEST_DIR/test-resolve-file-delivery.py'"
     fi
+    if [[ -f "$TEST_DIR/test-launch-ingest-delivery.py" ]]; then
+        run_test "3_launch_ingest.py --delivery tests" "python3 '$TEST_DIR/test-launch-ingest-delivery.py'"
+    fi
+    if [[ -f "$TEST_DIR/test-pipeline-preflights.py" ]]; then
+        run_test "preflight, indexer, post-indexer and monthly batch checks" "python3 '$TEST_DIR/test-pipeline-preflights.py'"
+    fi
     if [[ -f "$TEST_DIR/test-mississippi-scripts.py" ]]; then
         run_test "Mississippi harvest/refresh script tests" "python3 '$TEST_DIR/test-mississippi-scripts.py'"
     fi
@@ -1561,6 +1606,9 @@ main() {
     fi
     if [[ -f "$TEST_DIR/test-nara-gate.sh" ]]; then
         run_test "NARA resume and zero-delete gate tests" "'$TEST_DIR/test-nara-gate.sh'"
+    fi
+    if [[ -f "$TEST_DIR/test-tn-delta-ingest.sh" ]]; then
+        run_test "tn-delta-ingest.sh set check and base selection tests" "'$TEST_DIR/test-tn-delta-ingest.sh'"
     fi
     
     # Summary

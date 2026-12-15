@@ -600,6 +600,47 @@ class TestSlackMirror:
 
         assert [c[0][0].full_url for c in mock_urlopen.call_args_list] == expected_urls
 
+    def test_teams_mirror_gets_a_converted_card(self, notifier, mock_config):
+        import json
+        mock_config.slack_webhook = "https://hooks.slack.com/alerts"
+        mock_config.slack_mirror_webhook = "https://hooks.slack.com/mirror"
+        mock_config.teams_mirror_webhook = "https://teams.example/webhook"
+
+        with patch('urllib.request.urlopen') as mock_urlopen:
+            notifier._send_slack({"text": "<!here> :x: *Ingest failed* for `hub`"})
+
+        reqs = [c[0][0] for c in mock_urlopen.call_args_list]
+        # Primary first, then the copies.
+        assert [r.full_url for r in reqs] == [
+            "https://hooks.slack.com/alerts",
+            "https://hooks.slack.com/mirror",
+            "https://teams.example/webhook",
+        ]
+        card = json.loads(reqs[2].data)
+        assert card["attachments"][0]["content"]["body"][0]["text"] == "❌ **Ingest failed** for hub"
+
+    def test_teams_only_delivery(self, notifier, mock_config):
+        mock_config.slack_webhook = None
+        mock_config.slack_tech_webhook = None
+        mock_config.teams_mirror_webhook = "https://teams.example/webhook"
+
+        with patch('urllib.request.urlopen') as mock_urlopen:
+            notifier.send_harvest_complete("run-1", "test-hub", 100)
+
+        assert [c[0][0].full_url for c in mock_urlopen.call_args_list] == ["https://teams.example/webhook"]
+
+    def test_teams_mirror_failure_is_swallowed(self, notifier, mock_config):
+        import socket
+        mock_config.slack_webhook = "https://hooks.slack.com/alerts"
+        mock_config.teams_mirror_webhook = "https://teams.example/webhook"
+
+        def fake_urlopen(req, timeout=None):
+            if "teams" in req.full_url:
+                raise socket.timeout("timed out")
+
+        with patch('urllib.request.urlopen', side_effect=fake_urlopen):
+            notifier._send_slack({"text": "hello"})
+
     def test_staged_report_posts_primary_then_mirror(self, monkeypatch):
         from scheduler.orchestrator import staged_report
 

@@ -50,12 +50,91 @@ class PrimoIdDiscoveryTest extends AnyFlatSpec with Matchers {
     t.baseFacets shouldBe Seq.empty
   }
 
-  it should "refuse a hub with no view, no key or no base query" in {
+  it should "refuse a hub with no view or no key" in {
     // Without a view every request would hit the tenant's default view --
     // somebody else's records, returned without an error.
     (the[RuntimeException] thrownBy PrimoTenant.from("x", tenantConf(viewParams = None))).getMessage should include("viewParams")
     (the[RuntimeException] thrownBy PrimoTenant.from("x", tenantConf(apiKey = None))).getMessage should include("API key")
-    (the[RuntimeException] thrownBy PrimoTenant.from("x", tenantConf(query = None))).getMessage should include("harvest.query")
+  }
+
+  it should "take a hub with no base query to publish its whole view" in {
+    val t = PrimoTenant.from("x", tenantConf(query = None))
+    t.baseQuery shouldBe "any,contains,**"
+    t.wholeViewUnsettled shouldBe true
+    t.titleCutsStayInSet shouldBe true
+    PrimoTenant.from("x", tenantConf()).wholeViewUnsettled shouldBe false
+    WholeViewQueries.foreach(q => selectsWholeView(q) shouldBe true)
+  }
+
+  // -- whole-view query ------------------------------------------------------
+
+  private val wholeView = PrimoTenant.from("mwdl", tenantConf(query = None))
+
+  /** Settles `wholeView` against a tenant that answers each query as given,
+    * and returns the result with the queries asked and the warnings raised.
+    */
+  private def settle(answers: Map[String, scala.util.Try[org.json4s.JValue]], tenant: PrimoTenant = wholeView) = {
+    val asked = scala.collection.mutable.Buffer.empty[String]
+    val warnings = scala.collection.mutable.Buffer.empty[String]
+    val search = (url: java.net.URL) => {
+      val q = java.net.URLDecoder.decode(url.getQuery.split("&").find(_.startsWith("q=")).get.drop(2), "UTF-8")
+      asked += q
+      answers(q)
+    }
+    (tenant.settled("mwdl", search, warnings += _), asked.toSeq, warnings.toSeq)
+  }
+
+  private def counted(total: Int) = scala.util.Success(parse(s"""{"info":{"totalResultsLocal":$total,"total":$total}}"""))
+
+  "PrimoTenant.settled" should "keep the all-fields query where the tenant answers it" in {
+    val (t, asked, warnings) = settle(Map("any,contains,**" -> counted(140060)))
+    t.baseQuery shouldBe "any,contains,**"
+    t.wholeViewUnsettled shouldBe false
+    asked shouldBe Seq("any,contains,**")
+    warnings shouldBe empty
+  }
+
+  it should "move to the title field when the tenant abandons the all-fields query, and say so" in {
+    val (t, asked, warnings) =
+      settle(Map("any,contains,**" -> scala.util.Success(abandoned), "title,contains,**" -> counted(975742)))
+    t.baseQuery shouldBe "title,contains,**"
+    t.wholeViewUnsettled shouldBe false
+    asked shouldBe Seq("any,contains,**", "title,contains,**")
+    warnings should have size 1
+    warnings.head should include("MWDL WHOLE VIEW READ AS title,contains,**")
+    warnings.head should include("any,contains,**")
+  }
+
+  it should "not read a request that failed as the tenant refusing the query" in {
+    // A timeout says nothing about which query the tenant answers. Moving on
+    // would shrink the set to titled records over a network fault.
+    val (t, asked, _) = settle(Map("any,contains,**" -> scala.util.Failure(new RuntimeException("timed out"))))
+    t shouldBe wholeView
+    asked shouldBe Seq("any,contains,**")
+  }
+
+  it should "stop the run when the tenant answers every query with none" in {
+    // Not left for the published-total check: if that check's own request
+    // then failed, the zero seen here would be gone and the run would go on.
+    a[BaseQueryUnanswered] should be thrownBy
+      settle(Map("any,contains,**" -> scala.util.Success(abandoned), "title,contains,**" -> scala.util.Success(nothingFound)))
+  }
+
+  it should "stop the run when a none is followed by a request that fails, or by an answer with no count" in {
+    // The none stands until a count takes it back. Returned unsettled, the
+    // tenant would carry no trace of it, and a later check whose own request
+    // failed would let the run go on, and discovery record itself complete.
+    Seq(scala.util.Failure(new RuntimeException("timed out")), scala.util.Success(parse("""{"docs":[]}"""))).foreach { second =>
+      a[BaseQueryUnanswered] should be thrownBy
+        settle(Map("any,contains,**" -> scala.util.Success(abandoned), "title,contains,**" -> second))
+    }
+  }
+
+  it should "ask nothing of a hub that sets its own base query" in {
+    val getty = PrimoTenant.from("getty", tenantConf())
+    val (t, asked, _) = settle(Map.empty, getty)
+    t shouldBe getty
+    asked shouldBe empty
   }
 
   it should "give discovery and the harvester the same answer when discovery overrides are set" in {
@@ -88,6 +167,24 @@ class PrimoIdDiscoveryTest extends AnyFlatSpec with Matchers {
       .searchUrl("any,contains,x", Seq("facet_a,include,1", "facet_b,include,2"), 100, 50).toString
     url should include("multiFacets=facet_a%2Cinclude%2C1%7C%2C%7Cfacet_b%2Cinclude%2C2")
     url should include("offset=100")
+  }
+
+  it should "add the hub's always-applied facets to every request" in {
+    // MWDL leaves three sources out of what it gives DPLA, and its API has no
+    // `q` form for a source. The count of the whole set is a request with no
+    // facets of its own, so it has to carry them too or the tally is checked
+    // against records the harvest never reads.
+    val excluded = "facet_data_source,exclude,A|,|facet_data_source,exclude,B"
+    val t = PrimoTenant.from(
+      "mwdl",
+      tenantConf(query = Some("any,contains,**"), discovery = dpla.ingestion3.confs.Discovery(alwaysFacets = Some(excluded)))
+    )
+    t.alwaysFacets shouldBe Seq("facet_data_source,exclude,A", "facet_data_source,exclude,B")
+    t.titleCutsStayInSet shouldBe true
+    val both = "facet_data_source%2Cexclude%2CA%7C%2C%7Cfacet_data_source%2Cexclude%2CB"
+    t.searchUrl("any,contains,**", Seq.empty, 0, 1).toString should include(s"multiFacets=$both")
+    t.searchUrl("title,begins_with,a", Seq("facet_x,include,1"), 0, 1).toString should
+      include(s"multiFacets=facet_x%2Cinclude%2C1%7C%2C%7C$both")
   }
 
   "number" should "name the key when a setting is not a number" in {
@@ -574,6 +671,36 @@ class PrimoIdDiscoveryTest extends AnyFlatSpec with Matchers {
   it should "allow one record on several rows of the same slice" in {
     // Rows, not ids, are what add up: a slice of three rows may hold two records.
     partitions(6, 6, Seq(Set("A", "B"), Set("D", "E", "F"))) shouldBe true
+  }
+
+  // The two bodies MWDL returned on 11 December 2026, less the fields nothing reads.
+  private val abandoned = parse(
+    """{"info":{"totalResultsLocal":-1,"totalResultsPC":-1,"total":0,"first":1,"last":0},"docs":[],"facets":[]}"""
+  )
+  private val nothingFound = parse(
+    """{"info":{"totalResultsLocal":0,"totalResultsPC":-1,"total":0,"first":1,"last":0},"docs":[],"facets":[]}"""
+  )
+
+  "searchGaveUp" should "tell a search the tenant abandoned from one that found nothing" in {
+    searchGaveUp(abandoned) shouldBe true
+    searchGaveUp(nothingFound) shouldBe false
+    // An ordinary answer, and Primo Classic's, which has no local count.
+    searchGaveUp(parse("""{"info":{"totalResultsLocal":712152,"totalResultsPC":-1,"total":712152},"docs":[{}]}""")) shouldBe false
+    searchGaveUp(parse("""{"info":{"total":0,"last":"0","maxTotal":0,"first":"1"},"docs":[]}""")) shouldBe false
+  }
+
+  it should "keep an abandoned search from being read as a count of none, or as no records" in {
+    totalOf(abandoned) shouldBe None
+    answeredDocs(abandoned) shouldBe None
+    totalOf(nothingFound) shouldBe Some(0)
+    answeredDocs(nothingFound) shouldBe Some(Nil)
+  }
+
+  "baseTotalOf" should "count an abandoned search of the hub's whole set as none, which stops the run" in {
+    baseTotalOf(abandoned) shouldBe Some(0)
+    baseTotalOf(nothingFound) shouldBe Some(0)
+    baseTotalOf(parse("""{"info":{"total":140060}}""")) shouldBe Some(140060)
+    baseTotalOf(parse("""{"docs":[]}""")) shouldBe None
   }
 
   "answeredDocs" should "return the records a response lists" in {

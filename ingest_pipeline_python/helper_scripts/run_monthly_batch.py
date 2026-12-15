@@ -35,6 +35,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from hub_conf import PIPELINE_PROCS_CMD, s3_prefix  # noqa: E402
+
 # ── env / config ─────────────────────────────────────────────────────────────
 
 HERE = Path(__file__).resolve().parent
@@ -105,8 +108,9 @@ def _ssm_send(shell_cmd, timeout_seconds=60):
     ).strip()
 
 
-def ssm_run(shell_cmd, timeout_seconds=60, poll_seconds=3):
-    """Run a shell command on the EC2 instance via SSM; return stdout."""
+def ssm_run(shell_cmd, timeout_seconds=60, poll_seconds=3, check=False):
+    """Run a shell command on the EC2 instance via SSM; return stdout.
+    With check=True, raise RuntimeError unless the command ended in Success."""
     cmd_id = _ssm_send(shell_cmd, timeout_seconds=timeout_seconds)
 
     deadline = time.time() + timeout_seconds
@@ -124,51 +128,46 @@ def ssm_run(shell_cmd, timeout_seconds=60, poll_seconds=3):
         data   = json.loads(r.stdout)
         status = data.get("Status", "")
         if status in ("Success", "Failed", "TimedOut", "Cancelled"):
+            if check and status != "Success":
+                raise RuntimeError(f"SSM command ended with status {status}: "
+                                   f"{data.get('StandardErrorContent', '').strip()}")
             return data.get("StandardOutputContent", "")
     raise RuntimeError(f"SSM command timed out after {timeout_seconds}s")
 
 # ── i3.conf parsing ───────────────────────────────────────────────────────────
 
 def already_ran_this_month(hub, month, year):
-    """Return True if hub has a completed JSONL snapshot in S3 this month,
-    OR if ingest.sh is currently running for it on EC2.
+    """Return True if hub has a JSONL snapshot in S3 dated this month.
 
-    Raises RuntimeError on AWS errors so a credentials/bucket problem aborts
-    hub selection rather than silently treating every hub as un-run.
+    Looks in the hub's own folder in dpla-master-dataset, which isn't always
+    its i3.conf name (hathi -> hathitrust, tn -> tennessee). A folder with no
+    snapshots yet (aws s3 ls exits 1 with no error text) means it hasn't run.
+    Raises RuntimeError on any other failure (an error message, or another
+    exit code such as a killed process), so a credentials or bucket problem
+    stops hub selection instead of treating every hub as un-run.
     """
-    # 1. Check for a running ingest process on EC2.
-    try:
-        ps_out = ssm_run(
-            f"pgrep -af 'ingest.sh.*{hub}' || true",
-            timeout_seconds=30,
-        )
-        if ps_out.strip():
-            info(f"  {hub}: ingest.sh currently running on EC2 — skipping.")
-            return True
-    except Exception:
-        pass  # SSM failure here is non-fatal; fall through to S3 check
-
-    # 2. Check for a completed JSONL snapshot in S3 dated this month.
     prefix = f"{year}{month:02d}"
+    path = f"s3://dpla-master-dataset/{s3_prefix(hub)}/jsonl/"
     r = subprocess.run(
-        ["aws", "s3", "ls", f"s3://dpla-master-dataset/{hub}/jsonl/",
-         "--region", REGION] + _profile_args(),
+        ["aws", "s3", "ls", path, "--region", REGION] + _profile_args(),
         capture_output=True, text=True,
     )
     if r.returncode != 0:
-        raise RuntimeError(
-            f"aws s3 ls failed for hub '{hub}' (exit {r.returncode}): {r.stderr.strip()}"
-        )
-    # Extract just the object name from each ls line. Snapshots are named
-    # YYYYMMDD_HHMMSS-hub-... so prefix is YYYYMM (no dashes), e.g. "202609".
+        if r.returncode == 1 and not r.stderr.strip():
+            return False
+        raise RuntimeError(f"aws s3 ls {path} failed (exit {r.returncode}): {r.stderr.strip()}")
+    # Snapshots are named YYYYMMDD_HHMMSS-hub-..., so this month's start with YYYYMM.
     for line in r.stdout.splitlines():
         parts = line.split()
-        if not parts:
-            continue
-        name = parts[-1].rstrip("/")
-        if name.startswith(prefix):
+        if parts and parts[-1].rstrip("/").startswith(prefix):
             return True
     return False
+
+
+def running_on_box():
+    """Pipeline processes running on the EC2, one per line ('' when idle).
+    Raises RuntimeError if the check itself fails."""
+    return ssm_run(PIPELINE_PROCS_CMD, timeout_seconds=30, check=True).strip()
 
 
 def get_monthly_hubs(month, excluded=None):
@@ -221,7 +220,7 @@ def get_monthly_hubs(month, excluded=None):
 
     # Skip hubs already ingested this month (e.g. run manually or via single-hub GHA).
     # Propagate S3 errors — a failed lookup should abort, not silently treat the hub as un-run.
-    year = datetime.utcnow().year
+    year = datetime.now().year
     already_done = []
     for h in scheduled:
         try:
@@ -420,11 +419,23 @@ def main():
         print(f"    • {h}", flush=True)
     print(flush=True)
 
+    # One hub at a time on the box: don't start a batch alongside another run.
+    try:
+        busy = running_on_box()
+    except RuntimeError as e:
+        sys.exit(f"[bad] Couldn't check whether the pipeline is running on EC2: {e}")
+    if busy:
+        warn("The pipeline is already running on EC2:")
+        for line in busy.splitlines()[:5]:
+            print(f"      {line[:160]}", flush=True)
     if args.dry_run:
-        info("Dry run — not launching.")
+        info("Dry run — not launching." + (" (A real run would stop here: the box is busy.)" if busy else ""))
         sys.exit(0)
+    if busy:
+        sys.exit("[bad] Not launching the batch while another run is going on the box. "
+                 "Wait for it to finish, then rerun.")
 
-    batch_log = f"{LOG_DIR}/monthly-batch-{datetime.utcnow().strftime('%Y%m')}.log"
+    batch_log = f"{LOG_DIR}/monthly-batch-{datetime.now().strftime('%Y%m')}.log"
     fire_batch(hubs, batch_log, skipped_hubs=skipped, excluded_hubs=excluded or None)
 
     ok("Batch is running on EC2. GHA step is complete.")

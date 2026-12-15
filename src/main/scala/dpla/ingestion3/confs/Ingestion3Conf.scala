@@ -62,8 +62,10 @@ class Ingestion3Conf(confFilePath: String, providerName: Option[String] = None)
         previous = getProp(providerConf, "harvest.delta.previous"),
         deletes = getProp(providerConf, "harvest.delta.deletes"),
         sleep = getProp(providerConf, "harvest.sleep"),
+        sliceEnabled = getProp(providerConf, "harvest.slice.enabled"),
+        quotaReserve = getProp(providerConf, "harvest.quota.reserve"),
         awsProfile = getProp(providerConf, "harvest.aws.profile"),
-        // Properties for id-seeded Primo harvests
+        // Properties for the lookup step of Primo harvests
         lookup = Lookup(
           query = getProp(providerConf, "harvest.lookup.query"),
           digitsOnly = getProp(providerConf, "harvest.lookup.digitsOnly"),
@@ -85,6 +87,7 @@ class Ingestion3Conf(confFilePath: String, providerName: Option[String] = None)
           partitionField = getProp(providerConf, "harvest.discovery.partitionField"),
           partitionAlphabet = getProp(providerConf, "harvest.discovery.partitionAlphabet"),
           partitionBaseFacets = getProp(providerConf, "harvest.discovery.partitionBaseFacets"),
+          alwaysFacets = getProp(providerConf, "harvest.discovery.alwaysFacets"),
           maxPartitionDepth = getProp(providerConf, "harvest.discovery.maxPartitionDepth"),
           restSeconds = getProp(providerConf, "harvest.discovery.restSeconds")
         )
@@ -218,6 +221,12 @@ case class Harvest(
     previous: Option[String] = None, // Path to previously harvested records
     deletes: Option[String] = None, // Path to deletes
     sleep: Option[String] = None,
+    // Primo harvests: slicing is on, and this is normally unset. `false`
+    // forces lookups alone: see PrimoRefreshHarvester, STEP 1.
+    sliceEnabled: Option[String] = None,
+    // Primo harvests: stop once the institution's daily request allowance,
+    // which is shared with the library's own integrations, is down to this.
+    quotaReserve: Option[String] = None,
     awsProfile: Option[String] = None, // Named AWS profile for cross-account S3 access
     // Primo `newrecords` id discovery, run on its own schedule
     discovery: Discovery = Discovery()
@@ -239,7 +248,8 @@ case class Lookup(
     // With `query`: rows requested per lookup. Above 1 for a keyword-style
     // query that can match records other than the one asked for.
     limit: Option[String] = None,
-    // Concurrent lookups. Each worker pauses `harvest.sleep` between requests.
+    // Concurrent requests, for slicing and for lookups alike. Each worker
+    // pauses `harvest.sleep` between requests.
     workers: Option[String] = None,
     // Largest fraction of the hub's published total the harvest may fall short
     // by and still publish. Default 0.005.
@@ -248,9 +258,9 @@ case class Lookup(
 
 /** Settings for [[dpla.ingestion3.harvesters.api.PrimoIdDiscovery]].
   *
-  * Only the view, the base query (`harvest.query`) and an API key have to be
-  * given, and a hub that already sets `harvest.apiKey` needs no second key
-  * here. Everything else is either
+  * Only the view and an API key have to be given, plus the base query
+  * (`harvest.query`) for a hub that publishes less than its whole view. A hub
+  * that already sets `harvest.apiKey` needs no second key here. Everything else is either
   * a Primo default or something discovery works out against the tenant on each
   * run -- how deep it may page, which window to ask for, how to slice a result
   * too large to page -- so wiring a new hub onto the id-discovery path is a
@@ -279,6 +289,9 @@ case class Discovery(
     // requests see the whole view, and can bank or harvest records the hub
     // does not publish to DPLA. A query that matches the whole view needs none.
     partitionBaseFacets: Option[String] = None,
+    // Facet clauses sent with every request, for narrowing the set in a way
+    // the tenant has no `q` form for.
+    alwaysFacets: Option[String] = None,
     maxPartitionDepth: Option[String] = None,
     restSeconds: Option[String] = None
 )

@@ -328,6 +328,26 @@ print(json.dumps({'text': text}))" "$1") || return 0
     return 0
 }
 
+# Mirror a message to a Microsoft Teams channel.
+# Reads TEAMS_MIRROR_WEBHOOK (a Teams Workflows webhook URL) from the
+# environment; silently skips if it is not set. The Slack-formatted text is
+# converted to a Teams card by scheduler/orchestrator/teams.py. Best-effort,
+# like slack_mirror: it never fails the caller.
+#
+# Usage: teams_mirror "message text"
+#
+teams_mirror() {
+    local hook="${TEAMS_MIRROR_WEBHOOK:-}"
+    [[ -z "$hook" ]] && return 0
+    local payload
+    payload=$(python3 "$(dirname "${BASH_SOURCE[0]}")/../scheduler/orchestrator/teams.py" "$1" 2>/dev/null) || return 0
+    curl -s --connect-timeout 5 --max-time 10 \
+        -X POST "$hook" \
+        -H "Content-Type: application/json" \
+        -d "$payload" > /dev/null 2>&1 || true
+    return 0
+}
+
 # Post to the primary workspace (#tech-alerts) via chat.postMessage.
 # Returns 0 when skipped (no token) or on API success, 1 on failure.
 _slack_post_primary() {
@@ -351,8 +371,9 @@ _slack_post_primary() {
 # Send a Slack notification to #tech-alerts.
 # Reads SLACK_BOT_TOKEN and SLACK_CHANNEL from the environment (.env file).
 # Silently skips if SLACK_BOT_TOKEN is not configured.
-# Then mirrors the same text via slack_mirror when SLACK_MIRROR_WEBHOOK is set.
-# The return status is the primary post's; the mirror never changes it.
+# Then mirrors the same text via slack_mirror (SLACK_MIRROR_WEBHOOK) and
+# teams_mirror (TEAMS_MIRROR_WEBHOOK) when those are set.
+# The return status is the primary post's; the mirrors never change it.
 #
 # Usage: slack_notify "message text"
 #
@@ -362,7 +383,15 @@ slack_notify() {
     msg=$(printf '%b' "$1")
     local rc=0
     _slack_post_primary "$msg" || rc=$?
-    slack_mirror "$msg"
+    # Send the two copies at the same time, so a dead mirror costs one timeout,
+    # not two. Wait for exactly these two jobs: a bare `wait` would also wait
+    # for the heartbeat loop.
+    local slack_pid teams_pid
+    slack_mirror "$msg" &
+    slack_pid=$!
+    teams_mirror "$msg" &
+    teams_pid=$!
+    wait "$slack_pid" "$teams_pid" || true
     return "$rc"
 }
 
@@ -810,6 +839,10 @@ get_harvest_type() {
 #   FILE_DELIVERY_CURRENT   yes | no: delivery is from the current month
 #   FILE_DELIVERY_LAST      newest published JSONL snapshot that already has it (when published)
 #   FILE_DELIVERY_REASON    why there's nothing to harvest (when none)
+#   FILE_DELIVERY_SKIPPED   bucket entries not treated as deliveries (undated
+#                           folders, undated non-data files), comma-separated
+#   FILE_DELIVERY_LAST_DELIVERY  delivery the newest JSONL snapshot was built
+#                           from, when recorded (when published)
 # Returns 0 to harvest, 3 if the delivery was already published, 2 if there's
 # nothing to harvest, 1 on other errors.
 resolve_file_delivery() {
@@ -817,12 +850,17 @@ resolve_file_delivery() {
     HARVEST_CONF="$I3_CONF"
     FILE_DELIVERY_RESULT="" FILE_DELIVERY_URI="" FILE_DELIVERY_CURRENT=""
     FILE_DELIVERY_LAST="" FILE_DELIVERY_REASON=""
+    FILE_DELIVERY_SKIPPED="" FILE_DELIVERY_LAST_DELIVERY=""
 
     [[ "$(get_harvest_type "$hub")" == "file" ]] || return 0
 
     py="$I3_HOME/venv/bin/python"
     [[ -x "$py" ]] || py="python3"
     tmp=$(mktemp "${TMPDIR:-/tmp}/i3-${hub}-conf.XXXXXX") || return 1
+    # HarvestEntry only accepts a --conf ending in .conf (Ingestion3Conf), and
+    # mktemp can't add a suffix portably, so rename the file it made.
+    mv "$tmp" "$tmp.conf" || { rm -f "$tmp"; return 1; }
+    tmp="$tmp.conf"
 
     out=$("$py" "$I3_HOME/ingest_pipeline_python/helper_scripts/resolve_file_delivery.py" \
         --hub "$hub" --conf "$I3_CONF" --out-conf "$tmp" \
@@ -833,6 +871,8 @@ resolve_file_delivery() {
     FILE_DELIVERY_CURRENT=$(printf '%s\n' "$out" | sed -n 's/^CURRENT_MONTH=//p')
     FILE_DELIVERY_LAST=$(printf '%s\n' "$out" | sed -n 's/^LAST_SNAPSHOT=//p')
     FILE_DELIVERY_REASON=$(printf '%s\n' "$out" | sed -n 's/^REASON=//p')
+    FILE_DELIVERY_SKIPPED=$(printf '%s\n' "$out" | sed -n 's/^SKIPPED=//p')
+    FILE_DELIVERY_LAST_DELIVERY=$(printf '%s\n' "$out" | sed -n 's/^LAST_DELIVERY=//p')
 
     if [[ $rc -eq 0 && "$FILE_DELIVERY_RESULT" == "ok" ]]; then
         HARVEST_CONF="$tmp"
@@ -921,10 +961,12 @@ run_files_missing_in_s3() {
 # =============================================================================
 # Id-seeded hubs (PrimoRefreshHarvester): keeping the seed durable
 # =============================================================================
-# These hubs harvest by looking up ids they already hold: the previous harvest,
-# plus ids banked by discovery under <hub>/discovery/. Both are read from the
-# box's disk, which is not durable -- the box gets replaced. S3 holds a copy of
-# each, and these helpers bring them back before a run needs them.
+# These hubs look up every id they already hold that slicing the hub's set did
+# not return: the previous harvest, plus ids banked under <hub>/discovery/ by
+# discovery and by slicing, plus the list of ids earlier harvests did not find.
+# All are read from the box's disk, which is not durable -- the box gets
+# replaced. S3 holds a copy of each, and these helpers bring them back before a
+# run needs them.
 
 # id_seeded_hubs — hubs i3.conf gives a Primo view (harvest.discovery.viewParams),
 # one per line. A stand-in for "hubs harvested by PrimoRefreshHarvester", which
@@ -947,20 +989,67 @@ is_id_seeded_hub() {
 # ahead of the id files it vouches for: it always travels after them.
 DISCOVERY_MARKER="_LAST_COMPLETE_RUN"
 
-# restore_discovery_ids <hub> — copy the hub's banked ids down from S3, then the
-# complete-run marker. Only ever adds or refreshes local files; nothing local is
-# deleted. A hub with nothing banked in S3 is not an error. If the ids do not
-# all arrive, the marker on the box is left as it was and 1 is returned.
+# The harvester's list of ids it asked for and did not find, kept beside the
+# banked ids (PrimoRefreshHarvester.MissingFileName). Each harvest asks for
+# them again, so losing it lets go of ids on a single empty answer.
+#
+# Unlike an id file it is rewritten by every harvest, so the box's copy and
+# S3's can differ, and neither may simply replace the other: the box's is
+# newer after an upload that failed, and S3's is the only one after a box was
+# replaced. So S3's copy is always FOLDED INTO the box's (merge_not_found_list),
+# never copied over it. An id that S3 still lists and the box has since found
+# comes back for one more lookup, which costs a request and loses nothing.
+NOT_FOUND_LIST="_NOT_FOUND.tsv"
+# Left on the box when S3's copy could not be folded in. While it is there the
+# box's list may be missing ids S3 holds, and must not replace S3's.
+NOT_FOUND_UNMERGED="_NOT_FOUND.unmerged"
+
+# merge_not_found_list <hub> — fold S3's copy of the hub's not-found list into
+# the box's: every id the box lists stays as the box has it, and every id only
+# S3 lists is added. No list in S3 is not an error. Returns 1, and leaves the
+# box's list and a $NOT_FOUND_UNMERGED marker, if the merge could not be done.
+# The marker goes down first and comes off only on success, so no way of
+# failing part-way leaves the box's list looking merged.
+merge_not_found_list() {
+    local hub="$1" dest="$DPLA_DATA/$1/discovery" src tmp rc=0
+    src="$(s3_stage_uri "$hub" discovery)"
+    mkdir -p "$dest" && : > "$dest/$NOT_FOUND_UNMERGED" || return 1
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/not-found.XXXXXX")" || return 1
+    if aws s3 sync "$src/" "$tmp/" --exclude "*" --include "$NOT_FOUND_LIST" --only-show-errors; then
+        if [[ -f "$tmp/$NOT_FOUND_LIST" ]]; then
+            [[ -f "$dest/$NOT_FOUND_LIST" ]] || : > "$dest/$NOT_FOUND_LIST"
+            # First line seen for an id wins, and the box's file is read first.
+            awk -F'\t' '$1 != "" && !seen[$1]++' "$dest/$NOT_FOUND_LIST" "$tmp/$NOT_FOUND_LIST" > "$tmp/merged" \
+                && mv "$tmp/merged" "$dest/$NOT_FOUND_LIST" || rc=1
+        fi
+    else
+        rc=1
+    fi
+    rm -rf "$tmp"
+    [[ $rc -ne 0 ]] || rm -f "$dest/$NOT_FOUND_UNMERGED"
+    return "$rc"
+}
+
+# restore_discovery_ids <hub> — copy the hub's banked ids down from S3, fold
+# S3's not-found list into the box's, then copy the complete-run marker. Only
+# ever adds or refreshes local files; nothing local is deleted. A hub with
+# nothing banked in S3 is not an error. If the ids do not all arrive, the
+# marker on the box is left as it was and 1 is returned.
 restore_discovery_ids() {
     local hub="$1" dest="$DPLA_DATA/$1/discovery" src
     src="$(s3_stage_uri "$hub" discovery)"
     mkdir -p "$dest"
-    aws s3 sync "$src/" "$dest/" --exclude "$DISCOVERY_MARKER" --only-show-errors || return 1
+    if ! aws s3 sync "$src/" "$dest/" --exclude "$DISCOVERY_MARKER" --exclude "$NOT_FOUND_LIST" --only-show-errors; then
+        # S3's list was not folded in either, and the box's must say so.
+        : > "$dest/$NOT_FOUND_UNMERGED"
+        return 1
+    fi
+    merge_not_found_list "$hub" || return 1
     aws s3 sync "$src/" "$dest/" --exclude "*" --include "$DISCOVERY_MARKER" --only-show-errors
 }
 
-# upload_discovery_ids <hub> — copy the hub's banked ids up to S3, then the
-# complete-run marker. Nothing in S3 is deleted. A hub with no discovery
+# upload_discovery_ids <hub> — copy the hub's banked ids and its not-found
+# list up to S3, then the complete-run marker. Nothing in S3 is deleted. A hub with no discovery
 # directory is not an error. If the ids do not all arrive, the marker is not
 # sent and 1 is returned.
 upload_discovery_ids() {
@@ -976,12 +1065,21 @@ upload_discovery_ids() {
     if [[ -f "$src/$DISCOVERY_MARKER" ]]; then
         cp -p "$src/$DISCOVERY_MARKER" "$snap/" || rc=1
     fi
+    # A list that S3's copy was never folded into must not replace S3's: try
+    # the merge again first, and send the id files without the list if it
+    # still cannot be done.
+    local send_list=1
+    if [[ -f "$src/$NOT_FOUND_UNMERGED" ]] && ! merge_not_found_list "$hub"; then
+        send_list=""
+    fi
+    # shellcheck disable=SC2086
     [[ $rc -ne 0 ]] \
-        || aws s3 sync "$src/" "$dest/" --exclude "*" --include "*.ids" --only-show-errors || rc=1
+        || aws s3 sync "$src/" "$dest/" --exclude "*" --include "*.ids" \
+            ${send_list:+--include "$NOT_FOUND_LIST"} --only-show-errors || rc=1
     [[ $rc -ne 0 ]] \
         || aws s3 sync "$snap/" "$dest/" --exclude "*" --include "$DISCOVERY_MARKER" --only-show-errors || rc=1
     rm -rf "$snap"
-    return "$rc"
+    [[ $rc -eq 0 && -n "$send_list" ]]
 }
 
 # restore_seed_harvest <hub> — if the box holds no complete harvest for the hub,

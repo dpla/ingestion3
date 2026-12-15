@@ -196,13 +196,16 @@ teardown
 echo ""
 echo "--- Slack alert delivery ---"
 
-run_watchdog_with_curl() {  # $1 = stub curl body; prints the watchdog's stderr
+# $1 = stub curl body; $2 = extra .env lines (optional). Prints the watchdog's
+# stderr. Mirror settings in the caller's environment are not inherited.
+run_watchdog_with_curl() {
     local stub="$TMPDIR_TEST/bin"
     mkdir -p "$stub"
     printf '#!/usr/bin/env bash\n%s\n' "$1" > "$stub/curl"
     chmod +x "$stub/curl"
-    echo "SLACK_BOT_TOKEN=xoxb-test" > "$ENV_FILE"
-    PATH="$stub:$PATH" I3_HOME="$TMPDIR_TEST" bash "$WATCHDOG" 2>&1 >/dev/null
+    printf 'SLACK_BOT_TOKEN=xoxb-test\n%s\n' "${2:-}" > "$ENV_FILE"
+    env -u SLACK_MIRROR_WEBHOOK -u TEAMS_MIRROR_WEBHOOK \
+        PATH="$stub:$PATH" I3_HOME="$TMPDIR_TEST" bash "$WATCHDOG" 2>&1 >/dev/null
 }
 
 setup
@@ -220,6 +223,52 @@ teardown
 setup
 ALERT_ERR="$(run_watchdog_with_curl "echo '{\"ok\":true}'")"
 run_test "accepted alert logs nothing" "[[ -z \"\$ALERT_ERR\" ]]"
+teardown
+
+# ── Teams mirror ──────────────────────────────────────────────────────────────
+# The watchdog has its own copy of the Teams mirror (it does not source
+# common.sh), so the common.sh tests do not cover it.
+
+echo ""
+echo "--- Teams mirror ---"
+
+TEAMS_ENV="TEAMS_MIRROR_WEBHOOK=https://teams.example/hook"
+# A curl stub that records each call's arguments in $CURL_LOG, then accepts it.
+LOGGING_CURL='printf "%s\n" "$@" >> "$CURL_LOG"; echo "{\"ok\":true}"'
+
+setup
+export CURL_LOG="$TMPDIR_TEST/curl.log"
+run_watchdog_with_curl "$LOGGING_CURL" "$TEAMS_ENV" >/dev/null
+run_test "Teams gets the alert as a converted card when TEAMS_MIRROR_WEBHOOK is set" \
+    "grep -qx 'https://teams.example/hook' '$CURL_LOG' && grep 'AdaptiveCard' '$CURL_LOG' | grep -q '\*\*testhub ingest process was killed\*\*'"
+teardown
+
+setup
+export CURL_LOG="$TMPDIR_TEST/curl.log"
+run_watchdog_with_curl "$LOGGING_CURL" >/dev/null
+run_test "nothing is posted to Teams when TEAMS_MIRROR_WEBHOOK is unset" \
+    "grep -q 'chat.postMessage' '$CURL_LOG' && ! grep -q 'AdaptiveCard' '$CURL_LOG'"
+teardown
+
+# Neither kind of Teams failure may stop the run before the sentinel is written.
+setup
+export CURL_LOG="$TMPDIR_TEST/curl.log"
+WATCHDOG_RC=0
+run_watchdog_with_curl 'case "$*" in *teams.example*) exit 7;; esac; echo "{\"ok\":true}"' "$TEAMS_ENV" >/dev/null || WATCHDOG_RC=$?
+run_test "a failed Teams request does not fail the watchdog or skip the sentinel" \
+    "[[ $WATCHDOG_RC -eq 0 && -f '$SENTINEL' ]]"
+teardown
+
+setup
+export CURL_LOG="$TMPDIR_TEST/curl.log"
+# python3 that fails only when asked to run the Teams converter.
+mkdir -p "$TMPDIR_TEST/bin"
+printf '#!/usr/bin/env bash\ncase "$1" in *teams.py) exit 1;; esac\nexec "%s" "$@"\n' "$(command -v python3)" > "$TMPDIR_TEST/bin/python3"
+chmod +x "$TMPDIR_TEST/bin/python3"
+WATCHDOG_RC=0
+run_watchdog_with_curl "$LOGGING_CURL" "$TEAMS_ENV" >/dev/null || WATCHDOG_RC=$?
+run_test "a failed Teams conversion posts nothing to Teams and does not skip the sentinel" \
+    "[[ $WATCHDOG_RC -eq 0 && -f '$SENTINEL' ]] && grep -q 'chat.postMessage' '$CURL_LOG' && ! grep -qx 'https://teams.example/hook' '$CURL_LOG'"
 teardown
 
 echo ""

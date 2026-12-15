@@ -13,7 +13,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path, Paths}
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
-import java.time.{Duration, LocalDate, LocalDateTime}
+import java.time.{Duration, LocalDate, LocalDateTime, ZoneOffset}
 import scala.collection.mutable
 import scala.jdk.CollectionConverters._
 import scala.util.{Failure, Success, Try}
@@ -22,17 +22,19 @@ import scala.util.{Failure, Success, Try}
   *
   * WHY THIS EXISTS SEPARATELY FROM THE HARVEST
   * -------------------------------------------
-  * Primo VE caps how deep a single query can page, so DPLA harvests these hubs
-  * by looking up every id it already knows (the id-seeded refresh harvester). That
-  * cannot find an id we do not already hold, so a second pass asks the
-  * `newrecords` facet for everything added inside its window and merges the
-  * result.
+  * Primo caps how deep a single query can page, so DPLA harvests these hubs
+  * with [[PrimoRefreshHarvester]]: it slices the hub's set where the tenant
+  * can be sliced, and looks up by id everything it already knows. On a tenant
+  * that cannot be sliced, a lookup is all there is, and it cannot find an id
+  * we do not already hold. So this pass asks the `newrecords` facet for
+  * everything added inside its window and banks the ids.
   *
   * The window is the problem. It reaches back a fixed number of days -- 90 at
-  * most -- so any record added more than that before a harvest is invisible to
-  * the harvest, and no later run will find it either. Tying discovery to the
-  * harvest therefore forces the harvest schedule to be shorter than the window,
-  * and a single missed harvest loses records permanently.
+  * most -- so on such a tenant any record added more than that before a
+  * harvest is invisible to the harvest, and no later run will find it either.
+  * Tying discovery to the harvest therefore forces the harvest schedule to be
+  * shorter than the window, and a single missed harvest loses records
+  * permanently.
   *
   * Discovery is cheap (a handful of requests) and the harvest is not, so they do
   * not belong on the same schedule. Running this weekly keeps every hub far
@@ -77,7 +79,19 @@ import scala.util.{Failure, Success, Try}
   * method reached is kept -- and the run is reported INCOMPLETE with what was
   * missed. Nothing is truncated silently.
   */
-class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
+class PrimoIdDiscovery(
+    shortName: String,
+    conf: i3Conf,
+    dataRoot: String,
+    // The tenant's paging cap, when the caller has just measured it.
+    knownCap: Option[Cap] = None,
+    // The hub's tenant, when the caller has already settled its whole-view
+    // query: see `PrimoTenant.settled`.
+    knownTenant: Option[PrimoTenant] = None,
+    // Called before every request this makes. A harvest passes its quota
+    // guard, which throws to refuse the request.
+    beforeRequest: () => Unit = () => ()
+) {
 
   import PrimoIdDiscovery._
 
@@ -85,28 +99,30 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
 
   private val d: Discovery = conf.harvest.discovery
 
-  private val tenant: PrimoTenant = PrimoTenant.from(shortName, conf)
+  private val configured: PrimoTenant = knownTenant.getOrElse(PrimoTenant.from(shortName, conf))
+
+  // Lazy: settling the whole-view query is a request, and belongs to the run.
+  // A tenant the caller supplied is used as it stands, settled or not: asking
+  // again could get a different answer, and leave discovery searching one
+  // query while the caller's tally counts another.
+  private lazy val tenant: PrimoTenant =
+    if (knownTenant.isDefined) configured
+    else configured.settled(shortName, url => Try(parse(get(url))), message => logger.warn(message))
 
   private val facetName: String = d.newRecordsFacet.getOrElse(DefaultFacet)
 
   private val windows: Seq[String] =
     splitList(d.windows.getOrElse(DefaultWindows))
 
-  private def optionalInt(value: Option[String], key: String): Option[Int] =
-    value.map(_.trim).filter(_.nonEmpty).map(v => number(shortName, Some(v), s"discovery.$key", 0)(_.toInt))
-
   // A hint, not an instruction: see `measureCap`.
-  private val configuredCap: Option[Cap] =
-    for {
-      maxOffset <- optionalInt(d.maxOffset, "maxOffset")
-      pageLimit <- optionalInt(d.pageLimit, "pageLimit")
-    } yield Cap(maxOffset, pageLimit)
+  private val configuredCap: Option[Cap] = PrimoIdDiscovery.configuredCap(shortName, d)
 
   private val partitionField: String =
     d.partitionField.getOrElse(DefaultPartitionField)
 
+  // No alphabet, no title cuts: see `PrimoTenant.titleCutsStayInSet`.
   private val alphabet: Seq[String] =
-    splitChars(d.partitionAlphabet.getOrElse(DefaultAlphabet))
+    if (configured.titleCutsStayInSet) splitChars(d.partitionAlphabet.getOrElse(DefaultAlphabet)) else Seq.empty
 
   private val restMillis: Long =
     (number(shortName, d.restSeconds, "discovery.restSeconds", DefaultRestSeconds)(_.toDouble) * 1000).toLong
@@ -120,6 +136,10 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
     */
   private val unreliable = mutable.Set.empty[String]
 
+  // The bank is a directory on this machine. Under a remote root, `Paths.get`
+  // would quietly make one named after the URI.
+  require(!isRemote(dataRoot), s"Discovery keeps its ids on a local disk; --output $dataRoot is not one.")
+
   private val discoveryDir: Path =
     Paths.get(dataRoot, shortName, DiscoveryDirName)
 
@@ -130,6 +150,7 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
   private var requests = 0
 
   private def get(url: URL): String = {
+    beforeRequest()
     requests += 1
     readBody(url)
   }
@@ -141,9 +162,12 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
   def run(now: LocalDateTime = LocalDateTime.now()): DiscoveryResult = {
     // Tripwire only -- see the class comment on why this cannot verify anything.
     val corpus = corpusTotal()
+    // Before anything is written: a run that believed it would find nothing,
+    // call itself complete, and narrow the next run's window past the gap.
+    if (corpus.contains(0)) throw new BaseQueryUnanswered
     corpus.foreach(t => logger.info(s"$shortName: view reports $t record(s) in total"))
 
-    cap = measureCap()
+    cap = knownCap.getOrElse(measureCap())
     logger.info(
       s"$shortName: paging to offset ${cap.maxOffset} at ${cap.pageLimit} per page " +
         s"(one query reaches ${cap.ceiling} record(s))"
@@ -224,39 +248,8 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
         logger.warn(s"$shortName: could not record this discovery run (${messageOf(e)})")
     }
 
-  /** Works out how deep this tenant will let one query page, today.
-    *
-    * A configured cap is tried with a single request at its own deepest page.
-    * If the tenant serves it, it stands. If not -- or if none is configured --
-    * the deepest offset served is found by bisection, with no tenant's numbers
-    * built in, and the cap derived from it. The derived cap assumes the
-    * stricter of the two rules seen in the wild (`offset + limit` under a
-    * ceiling, as opposed to each under its own), so it is valid on either.
-    */
-  private def measureCap(): Cap = {
-    def served(offset: Int, limit: Int): Boolean = {
-      val ok = Try(readBody(tenant.searchUrl(tenant.baseQuery, Seq.empty, offset, limit))).isSuccess
-      Thread.sleep(restMillis)
-      ok
-    }
-    configuredCap.filter(c => served(c.maxOffset, c.pageLimit)).getOrElse {
-      configuredCap.foreach { c =>
-        shout(
-          logger,
-          s"${shortName.toUpperCase} PAGING CAP CHANGED: the configured cap (offset ${c.maxOffset}, " +
-            s"limit ${c.pageLimit}) was refused. Measuring what the tenant allows now; " +
-            s"update harvest.discovery.maxOffset / pageLimit."
-        )
-      }
-      val depth = servedDepth(offset => served(offset, 1)).getOrElse(
-        throw new RuntimeException(
-          s"$shortName: not even the first record was served. The endpoint is refusing " +
-            s"this query outright; nothing can be discovered."
-        )
-      )
-      derivedCap(depth)
-    }
-  }
+  private def measureCap(): Cap =
+    PrimoIdDiscovery.measureCap(shortName, tenant, configuredCap, restMillis, logger, beforeRequest)
 
   /** Reads everything under `slice`, slicing it further if it is too large.
     *
@@ -437,6 +430,8 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
       val offset = remaining.next()
       val url = tenant.searchUrl(qFor(slice), facetsFor(window, slice), offset, cap.pageLimit)
       Try(parse(get(url))) match {
+        case Success(json) if searchGaveUp(json) =>
+          failure = Some(s"the tenant abandoned the search at offset $offset")
         case Success(json) =>
           val docs = docsOf(json)
           lastPage = docs.size
@@ -464,6 +459,7 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
       case Success(json) =>
         // Keep the ids and the row count, not the documents: a deep split
         // holds one probe per slice, and a page of PNX is large.
+        if (searchGaveUp(json)) logger.warn(s"$shortName: the tenant abandoned the search for $slice")
         val docs = docsOf(json)
         totalOf(json).map(total =>
           Probe(total, idsFrom(docs), docs.size, facetCountsOf(json), unidentifiedIn(docs))
@@ -478,8 +474,12 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
 
   /** The view's record count, for the corpus tripwire. */
   private def corpusTotal(): Option[Int] = {
-    val outcome = Try(parse(readBody(tenant.searchUrl(tenant.baseQuery, Seq.empty, 0, 1)))) match {
-      case Success(json) => totalOf(json)
+    // Settled outside the Try. A tenant that answers no whole-view query has
+    // to stop the run here; caught, it would leave `tenant` to be settled
+    // afresh by the next thing to read it, on whatever it was told then.
+    val base = tenant
+    val outcome = Try(parse(get(base.searchUrl(base.baseQuery, Seq.empty, 0, 1)))) match {
+      case Success(json) => baseTotalOf(json)
       case Failure(e) =>
         logger.warn(s"$shortName: could not count the view (${messageOf(e)})")
         None
@@ -488,33 +488,25 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
     outcome
   }
 
+  private def targetOf(slice: Slice): (String, Seq[String]) =
+    sliceTarget(tenant.baseQuery, tenant.baseFacets, partitionField, slice.prefix, slice.facets)
+
   /** The `q` clause: the hub's base query, or a prefix clause when the slice
     * is cut by title.
     */
-  private def qFor(slice: Slice): String =
-    if (slice.prefix.isEmpty) tenant.baseQuery else s"$partitionField,begins_with,${slice.prefix}"
+  private def qFor(slice: Slice): String = targetOf(slice)._1
 
-  /** Facet filters. A non-empty prefix has displaced the base query out of `q`,
-    * so any facet form of it must be restated here.
-    */
+  /** Facet filters: the slice's own, then the window. */
   private def facetsFor(window: String, slice: Slice): Seq[String] =
-    (if (slice.prefix.isEmpty) Seq.empty else tenant.baseFacets) ++
-      slice.facets :+ s"$facetName,include,$window"
+    targetOf(slice)._2 :+ s"$facetName,include,$window"
 
-  /** Filenames of every id file this hub has written, newest-last by name.
+  /** Filenames of everything in this hub's discovery directory.
     *
     * Listed once per run: both the known-id set and the gap warning's "when did
     * we last run" need this directory, and walking it twice for one filename is
     * waste that grows with the history.
     */
-  private[api] def idFileNames(): Seq[String] =
-    if (!Files.isDirectory(discoveryDir)) Seq.empty
-    else
-      Try {
-        val stream = Files.list(discoveryDir)
-        try stream.iterator().asScala.map(_.getFileName.toString).toVector
-        finally stream.close()
-      }.getOrElse(Seq.empty)
+  private[api] def idFileNames(): Seq[String] = fileNamesIn(discoveryDir)
 
   /** Every id this hub has discovered before, so a run reports only what is new.
     *
@@ -524,25 +516,22 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
     * compacted set beside the dated files and read only that plus anything
     * newer; the dated files stay for audit and for the S3 sync.
     */
-  private[api] def loadKnownIds(names: Seq[String]): Set[String] =
-    names
-      .filter(_.endsWith(IdFileSuffix))
-      .flatMap { name =>
-        Try(parseIdFile(Files.readAllLines(discoveryDir.resolve(name)).asScala.iterator))
-          .getOrElse(Seq.empty)
-      }
-      .toSet
+  private[api] def loadKnownIds(names: Seq[String]): Set[String] = readIdFiles(discoveryDir, names)
 
   private def writeIds(ids: Seq[String], now: LocalDateTime): Unit =
     if (ids.isEmpty)
       logger.info(s"$shortName: no previously unknown ids this run; nothing written")
     else {
-      Files.createDirectories(discoveryDir)
-      val path = discoveryDir.resolve(now.format(FileTimestamp) + IdFileSuffix)
-      Files.write(path, ids.asJava, StandardCharsets.UTF_8)
+      val path = writeBank(discoveryDir, now.format(FileTimestamp) + IdFileSuffix, ids)
       logger.info(s"$shortName: wrote ${ids.size} new id(s) to $path")
     }
 }
+
+/** The hub's base query returned a total of none. Its own type so that a
+  * harvest can tell it from discovery's ordinary failures, which it survives.
+  * See [[PrimoIdDiscovery.EmptySetMessage]].
+  */
+final class BaseQueryUnanswered extends RuntimeException(PrimoIdDiscovery.EmptySetMessage)
 
 /** What identifies one hub's records on a Primo tenant, and how to ask for
   * them. Shared by discovery and the refresh harvester so that the two cannot
@@ -551,25 +540,93 @@ class PrimoIdDiscovery(shortName: String, conf: i3Conf, dataRoot: String) {
   * @param endpoint   Search API endpoint (`harvest.discovery.endpoint`)
   * @param viewParams the view (`harvest.discovery.viewParams`)
   * @param apiKey     `harvest.discovery.apiKey`, else `harvest.apiKey`
-  * @param baseQuery  the hub's whole published set
-  *                   (`harvest.discovery.query`, else `harvest.query`)
+  * @param baseQuery  the hub's whole published set, before `alwaysFacets`
+  *                   narrows it (`harvest.discovery.query`, else `harvest.query`)
+  * @param wholeViewUnsettled the hub gave no base query, so its set is the
+  *                   whole view, and `baseQuery` is only the first way of
+  *                   asking for that: see `settled`
   * @param baseFacets the base query restated as facet clauses, for requests
   *                   where something else has taken over `q`
   *                   (`harvest.discovery.partitionBaseFacets`)
+  * @param alwaysFacets facet clauses that narrow the hub's set and that the
+  *                   tenant has no `q` form for, such as a source to leave
+  *                   out. Every request carries them, the count of the whole
+  *                   set included (`harvest.discovery.alwaysFacets`)
   */
 case class PrimoTenant(
     endpoint: String,
     viewParams: Seq[(String, String)],
     apiKey: String,
     baseQuery: String,
-    baseFacets: Seq[String] = Seq.empty
+    baseFacets: Seq[String] = Seq.empty,
+    alwaysFacets: Seq[String] = Seq.empty,
+    wholeViewUnsettled: Boolean = false
 ) {
-  import PrimoIdDiscovery.{FacetJoin, encode}
+  import PrimoIdDiscovery.{FacetJoin, WholeViewQueries, baseTotalOf, encode}
 
-  def searchUrl(q: String, facets: Seq[String], offset: Int, limit: Int): URL = {
+  /** This tenant with the whole-view query it answers, for a hub that gave no
+    * base query. "Every record in the view" has more than one spelling, and
+    * which one a tenant answers is the tenant's business, not the hub's: a
+    * large view abandons the all-fields wildcard and still answers the
+    * title-field one. The spellings are tried in order and the first that
+    * returns a count is kept. A spelling is passed over only when the tenant
+    * answered it with a total of none. If the very first request fails,
+    * nothing has been learned: the first spelling stands unsettled and the
+    * checks on the base query judge it. Once a spelling has been answered
+    * with none, that is the base query counting zero, and only a count from a
+    * later spelling takes it back. Another none, a failed request or an
+    * answer with no count does not, and the run stops here: left to a later
+    * check, the zero would be lost if that check's own request failed.
+    *
+    * A hub that sets a base query is returned as it is.
+    *
+    * @param search one search request, parsed
+    * @param warn   told when a spelling other than the first is in use: it
+    *               cannot see records with no title, so slicing, discovery and
+    *               the tally target are that much smaller. Lookups by id are
+    *               not narrowed to match: an untitled record already held is
+    *               still the hub's, and is still fetched
+    * @throws BaseQueryUnanswered if the tenant answered a spelling with a
+    *               total of none and no later spelling returned a count
+    */
+  def settled(hub: String, search: URL => Try[JValue], warn: String => Unit): PrimoTenant =
+    if (!wholeViewUnsettled) this
+    else {
+      @scala.annotation.tailrec
+      def pick(left: Seq[String], passedOver: Seq[String]): PrimoTenant = left match {
+        case q +: rest =>
+          search(searchUrl(q, Seq.empty, 0, 1)).toOption.flatMap(baseTotalOf) match {
+            case Some(0) => pick(rest, passedOver :+ q)
+            case Some(_) =>
+              if (passedOver.nonEmpty)
+                warn(
+                  s"${hub.toUpperCase} WHOLE VIEW READ AS $q: the tenant returned no count for " +
+                    s"${passedOver.mkString(", ")}. Slicing, discovery and the tally target cannot see a " +
+                    "record this query does not match, such as one with no title. One already held is still " +
+                    "looked up by id and counted, so the tally can come out that many records too generous."
+                )
+              copy(baseQuery = q, wholeViewUnsettled = false)
+            case None if passedOver.isEmpty => this
+            case None                       => throw new BaseQueryUnanswered
+          }
+        case _ => throw new BaseQueryUnanswered
+      }
+      pick(WholeViewQueries, Seq.empty)
+    }
+
+  /** Whether a request whose `q` is a title clause still reads only this
+    * hub's records. The clause displaces the base query, so it does only if
+    * `baseFacets` restates that query, or the query was the whole view to
+    * begin with. Where it does not, nothing may be cut by title: the slices
+    * would hold records the hub does not publish to DPLA.
+    */
+  def titleCutsStayInSet: Boolean = baseFacets.nonEmpty || PrimoIdDiscovery.selectsWholeView(baseQuery)
+
+  def searchUrl(q: String, facets: Seq[String], offset: Int, limit: Int, sort: Option[String] = None): URL = {
+    val allFacets = facets ++ alwaysFacets
     val multiFacets =
-      if (facets.isEmpty) Seq.empty else Seq("multiFacets" -> facets.mkString(FacetJoin))
-    val params = viewParams ++ Seq("q" -> q) ++ multiFacets ++ Seq(
+      if (allFacets.isEmpty) Seq.empty else Seq("multiFacets" -> allFacets.mkString(FacetJoin))
+    val params = viewParams ++ Seq("q" -> q) ++ multiFacets ++ sort.map("sort" -> _) ++ Seq(
       "offset" -> offset.toString,
       "limit" -> limit.toString,
       "apikey" -> apiKey
@@ -580,17 +637,19 @@ case class PrimoTenant(
 
 object PrimoTenant {
 
-  /** Resolves a hub's tenant settings. The view, the key and the base query
-    * have no safe default: they are what makes a request this hub's and not
-    * another's.
+  /** Resolves a hub's tenant settings. The view and the key have no safe
+    * default: they are what makes a request this hub's and not another's. A
+    * hub with no base query publishes its whole view.
     */
   def from(shortName: String, conf: i3Conf): PrimoTenant = {
-    import PrimoIdDiscovery.{DefaultEndpoint, parseViewParams, splitFacets}
+    import PrimoIdDiscovery.{DefaultEndpoint, WholeViewQueries, parseViewParams, splitFacets}
     val h = conf.harvest
     val d = h.discovery
     def set(value: Option[String]) = value.map(_.trim).filter(_.nonEmpty)
     def fail(message: String) = throw new RuntimeException(s"$shortName: $message")
 
+    // None is a hub that publishes its whole view.
+    val baseQuery = set(d.query).orElse(set(h.query))
     val viewParams = parseViewParams(d.viewParams.getOrElse(""))
     if (viewParams.isEmpty)
       fail(
@@ -603,10 +662,10 @@ object PrimoTenant {
       apiKey = set(d.apiKey).orElse(set(h.apiKey)).getOrElse(
         fail("no API key. Set harvest.apiKey (or harvest.discovery.apiKey).")
       ),
-      baseQuery = set(d.query).orElse(set(h.query)).getOrElse(
-        fail("no base query. Set harvest.query: it is the hub's whole published set.")
-      ),
-      baseFacets = splitFacets(d.partitionBaseFacets.getOrElse(""))
+      baseQuery = baseQuery.getOrElse(WholeViewQueries.head),
+      baseFacets = splitFacets(d.partitionBaseFacets.getOrElse("")),
+      alwaysFacets = splitFacets(d.alwaysFacets.getOrElse("")),
+      wholeViewUnsettled = baseQuery.isEmpty
     )
   }
 }
@@ -688,6 +747,11 @@ private[api] case class Attempt(method: SlicingMethod, children: Seq[(Slice, Pro
 
 object PrimoIdDiscovery {
 
+  private val RemoteRoot = """^[A-Za-z][A-Za-z0-9+.-]*://""".r
+
+  /** True for a data root that is not a path on this machine: `s3a://...` and the like. */
+  def isRemote(root: String): Boolean = RemoteRoot.pattern.matcher(root).find()
+
   val DefaultEndpoint = "https://api-na.hosted.exlibrisgroup.com/primo/v1/search"
   val DefaultFacet = "facet_newrecords"
 
@@ -713,8 +777,8 @@ object PrimoIdDiscovery {
     * endpoint and blur a hard refusal into a slow failure. Callers that want a
     * retry decide for themselves which failures deserve one.
     */
-  def readBody(url: URL, timeoutSeconds: Long = 60): String =
-    HttpUtils.execute(
+  def readBody(url: URL, timeoutSeconds: Long = 60): String = {
+    val response = HttpUtils.executeForResponse(
       HttpRequest
         .newBuilder()
         .uri(URI.create(url.toString))
@@ -723,6 +787,192 @@ object PrimoIdDiscovery {
         .GET()
         .build()
     )
+    PrimoQuota.record(url, Option(response.headers().firstValue(PrimoQuota.Header).orElse(null)))
+    response.body()
+  }
+
+  /** Why a published total of none stops a harvest or a discovery run.
+    *
+    * No hub publishes nothing, so it is not the size of the set. It is what a
+    * tenant reports when it gives up on the query (see [[searchGaveUp]]): MWDL's
+    * whole-view query ran for 30 seconds and returned a total of 0, with a 200,
+    * for days in December 2026. Everything that stands on the base query is then blind:
+    * believed, slicing would read an empty set in full, discovery would find
+    * nothing new and the tally would have no target, while lookups by id go
+    * on working. A harvest with a seed would stand on old ids alone and miss
+    * every new record.
+    */
+  val EmptySetMessage: String =
+    "The hub's base query returned a total of 0. No hub publishes nothing: the tenant is " +
+      "not answering that query, so slicing, discovery and the tally check cannot see the set. Refusing " +
+      "to go on; re-run when the query returns a count again."
+
+  /** Ways of asking for every record in a view, in the order they are tried
+    * for a hub that sets no base query: see `PrimoTenant.settled`. All fields
+    * first, because it is the only one that matches a record whatever it
+    * lacks. Each must satisfy `selectsWholeView`.
+    */
+  val WholeViewQueries: Seq[String] = Seq("any,contains,**", s"$DefaultPartitionField,contains,**")
+
+  /** Whether a base query selects everything in the view, so that a request
+    * without it reads the same set: a bare wildcard search (`any,contains,**`).
+    */
+  def selectsWholeView(baseQuery: String): Boolean =
+    Option(baseQuery).getOrElse("").split(",", 3) match {
+      case Array(_, _, term) => term.trim.nonEmpty && term.trim.forall(_ == '*')
+      case _                 => false
+    }
+
+  /** The `q` clause and facet filters that select a slice of a hub's set.
+    *
+    * A title prefix takes over `q`, which displaces the hub's base query, so
+    * the facet form of that query has to be restated beside it. Without it
+    * the request sees the whole view, and can read records the hub does not
+    * publish to DPLA.
+    */
+  def sliceTarget(
+      baseQuery: String,
+      baseFacets: Seq[String],
+      titleField: String,
+      prefix: String,
+      facets: Seq[String]
+  ): (String, Seq[String]) =
+    if (prefix.isEmpty) (baseQuery, facets)
+    else (titleClause(titleField, prefix), baseFacets ++ facets)
+
+  def titleClause(titleField: String, prefix: String): String = s"$titleField,begins_with,$prefix"
+
+  /** Names of the files in a directory; none if it is missing or unreadable. */
+  def fileNamesIn(dir: Path): Seq[String] =
+    if (!Files.isDirectory(dir)) Seq.empty
+    else
+      Try {
+        val stream = Files.list(dir)
+        try stream.iterator().asScala.map(_.getFileName.toString).toVector
+        finally stream.close()
+      }.getOrElse(Seq.empty)
+
+  /** The ids in those of `names` that are id files. Unreadable files are
+    * skipped.
+    */
+  def readIdFiles(dir: Path, names: Seq[String]): Set[String] =
+    names
+      .filter(_.endsWith(IdFileSuffix))
+      .flatMap(name => Try(parseIdFile(Files.readAllLines(dir.resolve(name)).asScala.iterator)).getOrElse(Seq.empty))
+      .toSet
+
+  /** Every id in a hub's id files: what discovery has banked, and what
+    * slicing has.
+    */
+  def readBank(dir: Path): Set[String] = readIdFiles(dir, fileNamesIn(dir))
+
+  /** Writes an id file beside discovery's own, so that the ids are held by
+    * every later harvest whatever becomes of the run that found them.
+    */
+  def writeBank(dir: Path, name: String, ids: Seq[String]): Path = {
+    require(name.endsWith(IdFileSuffix), s"an id file's name must end in $IdFileSuffix (got $name)")
+    Files.createDirectories(dir)
+    Files.write(dir.resolve(name), ids.asJava, StandardCharsets.UTF_8)
+  }
+
+  /** The paging cap a hub's config names, if it names one. A hint only: see
+    * [[measureCap]].
+    */
+  def configuredCap(shortName: String, d: Discovery): Option[Cap] = {
+    def optionalInt(value: Option[String], key: String): Option[Int] =
+      value.map(_.trim).filter(_.nonEmpty).map(v => number(shortName, Some(v), s"discovery.$key", 0)(_.toInt))
+    for {
+      maxOffset <- optionalInt(d.maxOffset, "maxOffset")
+      pageLimit <- optionalInt(d.pageLimit, "pageLimit")
+    } yield Cap(maxOffset, pageLimit)
+  }
+
+  /** Works out how deep this tenant will let one query page, today.
+    *
+    * A configured cap is tried with a single request at its own deepest page.
+    * If the tenant serves it, it stands. If not -- or if none is configured --
+    * the deepest offset served is found by bisection, with no tenant's numbers
+    * built in, and the cap derived from it. The derived cap assumes the
+    * stricter of the two rules seen in the wild (`offset + limit` under a
+    * ceiling, as opposed to each under its own), so it is valid on either.
+    */
+  def measureCap(
+      shortName: String,
+      tenant: PrimoTenant,
+      configured: Option[Cap],
+      restMillis: Long,
+      logger: Logger,
+      beforeRequest: () => Unit = () => ()
+  ): Cap = {
+    // Only the tenant refusing the offset says the offset is too deep. A
+    // timeout or a 5xx says nothing, and reading one as a refusal would
+    // settle on a cap far below the real one -- many times the requests,
+    // against an allowance the hub's institution shares, with no error.
+    def served(offset: Int, limit: Int): Boolean = {
+      var answer: Option[Boolean] = None
+      var attempt = 0
+      var last = ""
+      while (answer.isEmpty && attempt < CapProbeAttempts) {
+        beforeRequest() // outside the Try: a refusal to send is not an answer about the offset
+        Try(readBody(tenant.searchUrl(tenant.baseQuery, Seq.empty, offset, limit))) match {
+          // A search the tenant abandoned also comes back 200, and says
+          // nothing about the offset either.
+          case Success(body) if Try(parse(body)).toOption.exists(searchGaveUp) =>
+            last = "the tenant abandoned the search"
+          case Success(_) => answer = Some(true)
+          case Failure(e) =>
+            last = messageOf(e)
+            if (isRefusal(last)) answer = Some(false)
+        }
+        attempt += 1
+        Thread.sleep(restMillis * (if (answer.isEmpty) attempt * 5L else 1L))
+      }
+      answer.getOrElse(
+        throw new RuntimeException(
+          s"$shortName: could not tell whether offset $offset is served ($last). Not guessing at the " +
+            s"paging cap from a request that failed for some other reason."
+        )
+      )
+    }
+    configured.filter(c => served(c.maxOffset, c.pageLimit)).getOrElse {
+      configured.foreach { c =>
+        shout(
+          logger,
+          s"${shortName.toUpperCase} PAGING CAP CHANGED: the configured cap (offset ${c.maxOffset}, " +
+            s"limit ${c.pageLimit}) was refused. Measuring what the tenant allows now; " +
+            s"update harvest.discovery.maxOffset / pageLimit."
+        )
+      }
+      val depth = servedDepth(offset => served(offset, 1)).getOrElse(
+        throw new RuntimeException(
+          s"$shortName: not even the first record was served. The endpoint is refusing " +
+            s"the hub's base query outright; nothing can be read."
+        )
+      )
+      derivedCap(depth)
+    }
+  }
+
+  /** Tries a cap probe gets before its failure is taken to be something
+    * other than the tenant refusing the offset.
+    */
+  val CapProbeAttempts = 3
+
+  /** What the gateway answers an offset past the cap with: 403 as documented,
+    * 401 on the guest tier, 400 from some tenants.
+    */
+  val RefusalStatuses: Set[Int] = Set(400, 401, 403)
+
+  def isRefusal(message: String): Boolean = statusOf(message).exists(RefusalStatuses)
+
+  private val ReportedStatus = """(?m)^Code: (\d{3})\b""".r
+
+  /** The HTTP status of a failed request, as
+    * [[dpla.ingestion3.utils.HttpUtils.execute]] reports it. `None` for a
+    * failure that never got a response.
+    */
+  def statusOf(message: String): Option[Int] =
+    ReportedStatus.findFirstMatchIn(Option(message).getOrElse("")).map(_.group(1).toInt)
 
   /** A warning nobody should scroll past. `discover.sh` and the people reading
     * a harvest log both look for these, so they are written one way.
@@ -838,6 +1088,9 @@ object PrimoIdDiscovery {
   /** Values a config flag may take to mean on, and to mean off. */
   val OnValues = Set("true", "yes", "on", "1")
   val OffValues = Set("false", "no", "off", "0", "")
+
+  /** True only for a flag that is plainly off; unset, on or a typo is not. */
+  def isOff(raw: Option[String]): Boolean = raw.map(_.trim.toLowerCase).exists(v => v.nonEmpty && OffValues(v))
 
   /** True only for a flag that is plainly on; unset, off or a typo is off. */
   def isOn(raw: Option[String]): Boolean = raw.map(_.trim.toLowerCase).exists(OnValues)
@@ -1026,7 +1279,10 @@ object PrimoIdDiscovery {
   def messageOf(e: Throwable): String =
     Option(e.getMessage).getOrElse(e.toString).replaceAll("(?i)(apikey=)[^&\\s]+", "$1REDACTED")
 
-  /** The `docs` array of a Primo search response; empty when there is none. */
+  /** The `docs` array of a Primo search response; empty when there is none,
+    * and for a search the tenant abandoned. A caller for whom "no rows" means
+    * something asks [[searchGaveUp]] first.
+    */
   def docsOf(json: JValue): List[JValue] = answeredDocs(json).getOrElse(Nil)
 
   /** The records a response lists, or `None` when it does not say.
@@ -1037,25 +1293,53 @@ object PrimoIdDiscovery {
     * deciding whether a record still exists must not read it as "gone".
     */
   def answeredDocs(json: JValue): Option[List[JValue]] = json \ "docs" match {
-    case JArray(docs) => Some(docs)
-    case _            => Option.when(totalOf(json).contains(0))(Nil)
+    case _ if searchGaveUp(json) => None
+    case JArray(docs)            => Some(docs)
+    case _                       => Option.when(totalOf(json).contains(0))(Nil)
   }
+
+  /** Whether a response is a search the tenant abandoned, and not an answer.
+    *
+    * Primo VE stops a search that has run for 30 seconds and answers with a
+    * 200, a total of 0 and an empty `docs` array: on its face, "nothing
+    * matched". What gives it away is the count of the tenant's own index,
+    * `info.totalResultsLocal`, which is -1 where a search that finished and
+    * found nothing says 0. (Seen on MWDL in December 2026, whose whole-view
+    * query did this for days. Primo Classic has no such field, so nothing
+    * there is read as abandoned.)
+    *
+    * Believed, it reads as an empty slice, a record that is gone, or a hub
+    * with nothing in it, so every reading of a count or of `docs` asks this
+    * first.
+    */
+  def searchGaveUp(json: JValue): Boolean = {
+    def number(field: String) = wholeNumber(json \ "info" \ field)
+    number("total").contains(BigInt(0)) && number("totalResultsLocal").exists(_ < 0)
+  }
+
+  /** The count of a hub's base query, which is never truly none: a search
+    * the tenant abandoned reads as 0 here, the same as a reported 0, and the
+    * caller stops on it. See [[EmptySetMessage]].
+    */
+  def baseTotalOf(json: JValue): Option[Int] = if (searchGaveUp(json)) Some(0) else totalOf(json)
 
   /** `info.total` -- the hub's own count for a query, independent of paging.
     *
     * Only a whole, non-negative number that fits an `Int` is a count. Anything
     * else -- `-1`, `12.5`, a number past `Int.MaxValue` -- is unreadable, and
     * is reported as such and not truncated into something that looks like one.
+    * So is the 0 of a search the tenant abandoned: see [[searchGaveUp]].
     */
-  def totalOf(json: JValue): Option[Int] = {
-    val exact: Option[BigInt] = json \ "info" \ "total" match {
-      case JInt(n)    => Some(n)
-      case JLong(n)   => Some(BigInt(n))
-      case JDouble(n) => Option.when(n.isWhole)(BigDecimal(n).toBigInt)
-      case JString(s) => Try(BigInt(s.trim)).toOption
-      case _          => None
-    }
-    exact.filter(n => n >= 0 && n.isValidInt).map(_.toInt)
+  def totalOf(json: JValue): Option[Int] =
+    if (searchGaveUp(json)) None
+    else wholeNumber(json \ "info" \ "total").filter(n => n >= 0 && n.isValidInt).map(_.toInt)
+
+  private def wholeNumber(value: JValue): Option[BigInt] = value match {
+    case JInt(n)    => Some(n)
+    case JLong(n)   => Some(BigInt(n))
+    case JDouble(n) => Option.when(n.isWhole)(BigDecimal(n).toBigInt)
+    case JString(s) => Try(BigInt(s.trim)).toOption
+    case _          => None
   }
 
   /** Extracts a record id as a plain string.
@@ -1147,3 +1431,80 @@ case class DiscoveryResult(
     else base + s"; INCOMPLETE -- ${shortfalls.size} problem(s): ${shortfalls.mkString("; ")}"
   }
 }
+
+/** The daily request allowance Ex Libris reports with every response.
+  *
+  * The allowance is per INSTITUTION and per day: it is shared by every key the
+  * institution has and every kind of request, it resets at midnight GMT, and
+  * when it is spent every further request -- ours and the library's own
+  * integrations alike -- is refused with a 429 until then. The response header
+  * gives what is left, never the allowance itself. (Measured in December 2026:
+  * 200,000 a day for one hub's institution, 520,000 and 1,000,000 for two
+  * others.)
+  *
+  * Kept per API key, since that is what tells one institution's requests from
+  * another's here. The figure is what the last response said, so requests
+  * already on their way when the reserve is reached still go: a harvest can
+  * pass its reserve by about one request per worker.
+  */
+object PrimoQuota {
+
+  val Header = "X-Exl-Api-Remaining"
+
+  /** The error code of the 429 the gateway answers with once the day's
+    * allowance is spent.
+    */
+  val SpentCode = "DAILY_THRESHOLD"
+
+  /** What is left for a key, and the GMT day that was heard on. */
+  private case class Balance(day: LocalDate, left: Long)
+
+  private val remaining = new java.util.concurrent.ConcurrentHashMap[String, Balance]()
+
+  /** The allowance is renewed at midnight GMT, so that is the day that counts. */
+  private def today: LocalDate = LocalDate.now(ZoneOffset.UTC)
+
+  private val KeyParam = """[?&]apikey=([^&]+)""".r
+
+  /** The API key a request URL carries, if any, as it was before encoding. */
+  def keyOf(url: URL): Option[String] =
+    KeyParam
+      .findFirstMatchIn(Option(url).map(_.toString).getOrElse(""))
+      .map(m => java.net.URLDecoder.decode(m.group(1), StandardCharsets.UTF_8.name()))
+
+  /** Notes what a response said is left. A missing or unreadable header
+    * changes nothing: the last figure heard stands.
+    */
+  def record(url: URL, header: Option[String]): Unit = record(url, header, today)
+
+  /** Within one GMT day the allowance only goes down, so the lowest figure
+    * heard that day stands: responses from concurrent requests arrive out of
+    * order, and a late one must not raise it again. The first response of a
+    * new day starts afresh.
+    */
+  def record(url: URL, header: Option[String], today: LocalDate): Unit =
+    for {
+      key <- keyOf(url)
+      left <- header.flatMap(h => Try(h.trim.toLong).toOption)
+    } remaining.merge(
+      key,
+      Balance(today, left),
+      (held, heard) => if (held.day == heard.day && held.left <= heard.left) held else heard
+    )
+
+  /** Requests left today for a key's institution, as last reported. `None`
+    * until a response has said so today: yesterday's figure says nothing
+    * about an allowance that has since been renewed.
+    */
+  def remainingFor(apiKey: String, today: LocalDate = today): Option[Long] =
+    Option(remaining.get(apiKey)).filter(_.day == today).map(_.left)
+
+  /** True once the institution has no more than `reserve` requests left. */
+  def reserveReached(apiKey: String, reserve: Long): Boolean =
+    remainingFor(apiKey).exists(_ <= reserve)
+}
+
+/** Raised to stop a harvest before it spends what is left of an institution's
+  * daily request allowance.
+  */
+class PrimoQuotaReserveReached(message: String) extends RuntimeException(message)

@@ -16,6 +16,9 @@ _spec.loader.exec_module(_preflight)
 
 CONF_PATH = _preflight.CONF_PATH
 MONTH_NAMES = _preflight.MONTH_NAMES
+PIPELINE_PROCS_CMD = _preflight.PIPELINE_PROCS_CMD
+S3_PREFIX_ALIASES = _preflight.S3_PREFIX_ALIASES
+s3_prefix = _preflight.s3_prefix
 SPECIAL_CASE_NOTES = _preflight.SPECIAL_CASE_NOTES
 hub_note = _preflight.hub_note
 list_scheduled_hubs = _preflight.list_scheduled_hubs
