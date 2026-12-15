@@ -768,15 +768,17 @@ discovery's included. It goes by what the last response reported, so requests
 already on their way when it trips still go: the reserve can be passed by up
 to one request per worker.
 
-**A hub needs two things in `i3.conf`: its view and its base query** (and
-`partitionBaseFacets`, below, when that query narrows the view, or
-`alwaysFacets` when the set is narrowed by something a query cannot say).
+**A hub needs one thing in `i3.conf`, its view, and a second if it publishes
+less than the whole of it: its base query** (and `partitionBaseFacets`, below,
+when that query narrows the view, or `alwaysFacets` when the set is narrowed by
+something a query cannot say).
 Everything else the tenant differs on is worked out against it on each run,
 because none of it can be relied on to stay put — Ex Libris changed the paging
 cap twice in 2026 — and because what works on one tenant does not on the next.
 
 | Worked out per run | How |
 |--------------------|-----|
+| How the whole view is asked for, for a hub with no `harvest.query` | `any,contains,**` is asked for a count. If the tenant answers with a total of none, which is what a large view does when it abandons the search, `title,contains,**` is asked. The first to return a count is the hub's base query for the run. Moving to the title field logs `<HUB> WHOLE VIEW READ AS title,contains,**`: records with no title are then outside the harvest and its tally target. A request that fails moves nothing; if neither returns a count the harvest stops as for any base query that counts zero. |
 | How one record is asked for | The lookup forms in `LookupCandidates` are tried on a sample of ids already held; the first to return the very record asked for leads. An id it does not find is tried on the other forms before it is believed gone. (Seen so far: one tenant answers `rid,exact,<id>`, another only a keyword search on the id's bare number.) |
 | How deep one query may page | A configured cap is tried; if the tenant refuses it, or none is set, the deepest offset served is found by bisection and the cap derived from it. A refused configured cap logs `<HUB> PAGING CAP CHANGED`. |
 | Which `newrecords` window to read | The narrowest that reaches back to the last complete discovery run — a week, on the weekly schedule — or the widest if there is no such run. |
@@ -784,7 +786,7 @@ cap twice in 2026 — and because what works on one tenant does not on the next.
 
 | Key | Purpose | Getty | Mississippi |
 |-----|---------|-------|-------------|
-| `harvest.query` | **Required.** The hub's whole published set; with `alwaysFacets`, the tally target | `facet_local5,exact,DPLA` | `any,contains,**` |
+| `harvest.query` | The hub's whole published set; with `alwaysFacets`, the tally target. **Leave it unset for a hub that publishes its whole view**: the query for that is worked out per run (above). A whole-view query written here is used as written, with no second form tried | `facet_local5,exact,DPLA` | `any,contains,**` |
 | `harvest.discovery.viewParams` | **Required.** The Primo view | `vid=DPLA,...` | `vid=01USM_INST:MDL,...` |
 | `harvest.discovery.partitionBaseFacets` | The base query restated as facets; added to every lookup and every title-prefix slice. **Needed whenever `harvest.query` narrows the view**: without it lookups see the whole view, and nothing is cut by title | `facet_local5,include,DPLA` | unset |
 | `harvest.discovery.alwaysFacets` | Facets added to **every** request, the count of the whole set included, joined by `\|,\|`. For narrowing a set in a way the tenant has no `q` form for, such as leaving a source out (MWDL: `facet_data_source,exclude,DIGCOLL_BYU_25\|,\|...`). Check each clause against the tenant before relying on it: a facet it does not know is ignored without an error | unset | unset |

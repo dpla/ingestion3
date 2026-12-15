@@ -258,9 +258,9 @@ case class Lookup(
 
 /** Settings for [[dpla.ingestion3.harvesters.api.PrimoIdDiscovery]].
   *
-  * Only the view, the base query (`harvest.query`) and an API key have to be
-  * given, and a hub that already sets `harvest.apiKey` needs no second key
-  * here. Everything else is either
+  * Only the view and an API key have to be given, plus the base query
+  * (`harvest.query`) for a hub that publishes less than its whole view. A hub
+  * that already sets `harvest.apiKey` needs no second key here. Everything else is either
   * a Primo default or something discovery works out against the tenant on each
   * run -- how deep it may page, which window to ask for, how to slice a result
   * too large to page -- so wiring a new hub onto the id-discovery path is a
