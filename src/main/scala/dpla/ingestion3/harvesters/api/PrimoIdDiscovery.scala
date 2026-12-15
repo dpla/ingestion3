@@ -474,7 +474,11 @@ class PrimoIdDiscovery(
 
   /** The view's record count, for the corpus tripwire. */
   private def corpusTotal(): Option[Int] = {
-    val outcome = Try(parse(get(tenant.searchUrl(tenant.baseQuery, Seq.empty, 0, 1)))) match {
+    // Settled outside the Try. A tenant that answers no whole-view query has
+    // to stop the run here; caught, it would leave `tenant` to be settled
+    // afresh by the next thing to read it, on whatever it was told then.
+    val base = tenant
+    val outcome = Try(parse(get(base.searchUrl(base.baseQuery, Seq.empty, 0, 1)))) match {
       case Success(json) => baseTotalOf(json)
       case Failure(e) =>
         logger.warn(s"$shortName: could not count the view (${messageOf(e)})")
