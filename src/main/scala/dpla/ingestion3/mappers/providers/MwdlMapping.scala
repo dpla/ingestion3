@@ -305,7 +305,8 @@ class MwdlMapping
     * (a reproductions page, a contact address) are not rights URIs. What is
     * found is handed on as found, so the shared edmRights normalization and
     * validation still report an `https`, a `www` or an unknown statement.
-    * A semicolon ends a URI: two written with one between them are two.
+    * A semicolon ends a URI: two written with one between them are two. So
+    * does a quotation mark, straight or curly, single or double.
     */
   override def edmRights(data: Document[JValue]): ZeroToMany[URI] =
     rightsValues(data)
@@ -378,7 +379,7 @@ class MwdlMapping
   private val placeEdges = """^[\s,]+|[\s,]+$""".r
   private val trailingPunctuation = "[.,;:)\\]]+$".r
   private val rightsUriInText =
-    """https?://(?:www\.)?(?:rightsstatements\.org|creativecommons\.org)/[^\s"<>;]+""".r
+    """https?://(?:www\.)?(?:rightsstatements\.org|creativecommons\.org)/[^\s"'<>;\u2018\u2019\u201C\u201D]+""".r
 
   def agent: EdmAgent = EdmAgent(
     name = Some("Mountain West Digital Library"),

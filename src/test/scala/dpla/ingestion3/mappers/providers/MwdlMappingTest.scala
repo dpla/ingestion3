@@ -413,6 +413,17 @@ class MwdlMappingTest extends AnyFlatSpec {
     assert(edmRights("All rights reserved.") === Seq())
   }
 
+  it should "leave a quotation mark around a rights URI behind" in {
+    val inCopyright = Seq(URI("http://rightsstatements.org/vocab/InC/1.0/"))
+    Seq(
+      "See 'http://rightsstatements.org/vocab/InC/1.0/'.",
+      // Escaped twice: once for Scala, once for the JSON the record is built from.
+      "See \\\"http://rightsstatements.org/vocab/InC/1.0/\\\".",
+      "See \u2018http://rightsstatements.org/vocab/InC/1.0/\u2019.",
+      "See \u201Chttp://rightsstatements.org/vocab/InC/1.0/\u201D."
+    ).foreach(statement => assert(extractor.edmRights(withDisplay("rights", statement)) === inCopyright))
+  }
+
   it should "read two rights URIs written with a semicolon between them as two" in {
     val record = withDisplay(
       "rights",
