@@ -356,6 +356,19 @@ class MwdlMappingTest extends AnyFlatSpec {
     assert(extractor.temporal(withDisplay("lds02", "Ogden")) === Seq())
   }
 
+  // Weber State's periods arrive this way (live records, December 2026).
+  it should "map a run of consecutive years in lds05 as one period" in {
+    def periods(values: String*) = extractor.temporal(withDisplay("lds05", values: _*))
+    assert(periods("1877; 1878; 1879; 1880") === Seq(stringOnlyTimeSpan("1877-1880")))
+    assert(periods("1877; 1878; 1879;") === Seq(stringOnlyTimeSpan("1877-1879")))
+    // Years with a gap, or beside anything else, are periods of their own.
+    assert(periods("1877; 1879") === Seq("1877", "1879").map(stringOnlyTimeSpan))
+    assert(
+      periods("1877; 1878; Brimhall Era 1904-1921") ===
+        Seq("1877", "1878", "Brimhall Era 1904-1921").map(stringOnlyTimeSpan)
+    )
+  }
+
   // Deliberate: coverage mixes places and periods and does not say which is
   // which, so neither is guessed.
   it should "map neither place nor temporal from coverage" in {

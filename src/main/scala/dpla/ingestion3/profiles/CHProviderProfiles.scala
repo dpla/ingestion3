@@ -268,22 +268,10 @@ class MtProfile extends XmlProfile {
   * MWDL moved from Primo Classic to Primo VE in August 2026 and is harvested
   * by [[dpla.ingestion3.harvesters.api.PrimoRefreshHarvester]]. `i3.conf` names
   * its view and leaves out its three finding-aid sources
-  * (`harvest.discovery.alwaysFacets`), which MWDL does not give DPLA. The hub
-  * is on hold there until a first harvest of the new API has been checked.
-  *
-  * The Primo Classic harvester (in use until August 2026) asked Primo to leave
-  * six things out, and the VE harvest has to do the same before MWDL is
-  * published again:
-  *
-  *   - collection-level records (`facet_rtype,exact,collections`)
-  *   - University of Utah Theses and Dissertations
-  *   - Utah Valley University Student Theses Collection
-  *   - Harvard Peabody Site Reports
-  *   - Westminster College Institutional Repository
-  *   - Salt Lake Community College Digital Archives
-  *
-  * The five collections were named by `facet_local1` (the last by
-  * `facet_local4`). VE's facet names for them are not yet known.
+  * (`harvest.discovery.alwaysFacets`). Those are what MWDL does not give DPLA
+  * (Teresa Hebron, December 2026), and they hold every collection-level
+  * record in the view. The list replaces the exclusions the Primo Classic
+  * harvester applied until August 2026.
   */
 class MwdlProfile extends JsonProfile {
   type Mapping = MwdlMapping

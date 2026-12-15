@@ -231,12 +231,20 @@ class MwdlMapping
     * December 2026): "1973", "Brimhall Era 1904-1921;", "1923-1928;
     * 1945-1958". A value is split at semicolons and each part is a period, as
     * given. Like the places, they are not read from `coverage`.
+    *
+    * The exception is a value that is nothing but consecutive years ("1877;
+    * 1878; ... 1929", as Weber State's arrive): Primo has written a range out
+    * year by year, and it is one period, "1877-1929". See
+    * [[collapseYearRange]], which the date uses for the same reason.
     */
   override def temporal(data: Document[JValue]): ZeroToMany[EdmTimeSpan] =
     display(data, "lds05")
-      .flatMap(_.splitAtDelimiter(";"))
+      .flatMap { value =>
+        val parts = value.splitAtDelimiter(";").toSeq.map(stringOnlyTimeSpan)
+        val collapsed = collapseYearRange(value)
+        if (parts.size > 1 && collapsed != stringOnlyTimeSpan(value)) Seq(collapsed) else parts
+      }
       .distinct
-      .map(stringOnlyTimeSpan)
 
   // publisher is deliberately unmapped, as it was for Classic. `display.publisher`
   // is almost always the holding repository under one of several spellings
