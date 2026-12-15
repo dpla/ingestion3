@@ -161,8 +161,14 @@ class MwdlMapping
           .filter(isCode)
           .flatMap(i => MwdlMapping.languageNames.getOrElse(forms(i).toLowerCase, Set.empty[String]))
           .toSet
+        // A three-letter name reads as a code ("Lao; lao; lo"). Where the same
+        // letters are also there in lower case, that one is the code and
+        // this one repeats it.
+        def repeatsLowerCase(i: Int) =
+          forms(i) != forms(i).toLowerCase && forms.contains(forms(i).toLowerCase)
         forms.indices.collect {
-          case i if isCode(i) => forms(i)
+          case i if isCode(i) && !repeatsLowerCase(i) => forms(i)
+          case i if isCode(i)                         => forms(i).toLowerCase
           case i if !(forms(i).length <= 2 && isCode(i - 1)) && !namesOfCodes(forms(i).toLowerCase) =>
             forms(i)
         }

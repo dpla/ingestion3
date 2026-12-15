@@ -223,6 +223,15 @@ class MwdlMappingTest extends AnyFlatSpec {
     )
   }
 
+  it should "report a three-letter name and its code once" in {
+    def languages(value: String) =
+      extractor.language(withDisplay("language", value))
+    assert(languages("Lao; lao; lo") === Seq("lao").map(nameOnlyConcept))
+    // With no lower-case twin it is passed on as given.
+    assert(languages("Lao") === Seq("Lao").map(nameOnlyConcept))
+    assert(languages("Ute; eng") === Seq("Ute", "eng").map(nameOnlyConcept))
+  }
+
   // Both values are from MWDL records harvested in August 2026.
   it should "leave out a code's ISO name when the name itself holds a semicolon" in {
     def languages(value: String) =
