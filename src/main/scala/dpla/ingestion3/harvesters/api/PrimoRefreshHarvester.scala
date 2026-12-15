@@ -1,7 +1,7 @@
 package dpla.ingestion3.harvesters.api
 
 import dpla.ingestion3.confs.i3Conf
-import dpla.ingestion3.harvesters.SeedsFromPreviousHarvest
+import dpla.ingestion3.harvesters.{HarvestTally, SeedsFromPreviousHarvest}
 import dpla.ingestion3.model.AVRO_MIME_JSON
 import dpla.ingestion3.utils.Utils
 import org.apache.avro.generic.GenericData
@@ -174,6 +174,11 @@ class PrimoRefreshHarvester(
   // microseconds, so serialising them costs nothing. Closing under the same
   // monitor means a write in progress finishes first and none starts after:
   // a worker that outlives a cancelled run is refused, not handed a closed file.
+  // How the run compared with the hub's published total, for the manifest.
+  // Set once, when the total is read at the end of the run.
+  @volatile private var tallyNotes: Map[String, String] = Map.empty
+  override def manifestNotes: Map[String, String] = tallyNotes
+
   private val writeLock = new Object
   private var writerClosed = false
   private def closeWriterOnce(): Unit = writeLock.synchronized {
@@ -465,7 +470,9 @@ class PrimoRefreshHarvester(
         s"${Utils.formatNumber(written.size.toLong)} record(s) written make up " +
           s"${Utils.formatNumber(listed)} as the hub lists them; the rest are merged with one of those"
       )
-    tallyCheck(fetchPublishedTotal(), listed, maxShortfall) match {
+    val published = fetchPublishedTotal()
+    tallyNotes = HarvestTally.notes(published, listed, written.size.toLong)
+    tallyCheck(published, listed, maxShortfall) match {
       case TallyMatches(message)    => logger.info(message)
       case TallyWithin(message)     => logger.warn(s"$hub TALLY GAP: $message")
       case TallyUnverified(message) if seed.isEmpty =>

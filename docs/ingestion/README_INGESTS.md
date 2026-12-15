@@ -181,6 +181,9 @@ Things to know:
   `<HUB> TALLY NOT VERIFIED` means the total could not be read and the count was
   not compared. A total of zero fails the harvest, usually at the start: the
   tenant is not answering the hub's query. Re-run when it does.
+  The published total, the number harvested and the gap are written to the
+  harvest's `_MANIFEST`, shown in the Slack "harvest complete" message and
+  reported to the hub in the summary email under "Harvest Completeness".
 - **Requests are rationed.** Ex Libris gives each hub's institution a daily
   allowance shared with the library's own systems (Mississippi 200,000, MWDL
   520,000, Getty 1,000,000; resets at midnight GMT). The harvester stops with a

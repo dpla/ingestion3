@@ -1,6 +1,7 @@
 package dpla.ingestion3.executors
 
 import dpla.ingestion3.dataStorage.OutputHelper
+import dpla.ingestion3.harvesters.HarvestTally
 import dpla.ingestion3.messages._
 import dpla.ingestion3.model.OreAggregation
 import dpla.ingestion3.profiles.CHProfile
@@ -137,7 +138,7 @@ trait MappingExecutor extends Serializable with IngestMessageTemplates {
       "Provider" -> shortName,
       "Record count" -> Utils.formatNumber(validRecordCount),
       "Input" -> dataIn
-    )
+    ) ++ HarvestTally.carriedFrom(dataIn, spark.sparkContext.hadoopConfiguration)
 
     outputHelper.writeManifest(manifestOpts) match {
       case Success(s) => logger.info(s"Manifest written to $s.")

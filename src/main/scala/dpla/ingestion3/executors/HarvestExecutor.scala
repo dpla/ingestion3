@@ -146,7 +146,7 @@ trait HarvestExecutor {
           "Activity" -> "Harvest",
           "Provider" -> shortName,
           "Record count" -> recordCount.toString
-        ) ++ sourceOpts
+        ) ++ sourceOpts ++ harvester.manifestNotes
 
         outputHelper.writeManifest(manifestOpts) match {
           case Success(s) => logger.info(s"Manifest written to $s.")

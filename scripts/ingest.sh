@@ -389,6 +389,7 @@ Node keys rotate every ~180 days; see scripts/SCRIPTS.md for details."
     log_info "Harvest complete: $(basename "$HARVEST_TS_DIR")"
 
     HARVEST_RECORD_COUNT=$(read_manifest_count "$HARVEST_TS_DIR/_MANIFEST")
+    _tally_note=$(harvest_tally_note "$HARVEST_TS_DIR/_MANIFEST")
     if [[ "$HARVEST_RECORD_COUNT" -eq 0 ]]; then
         slack_notify ":x: *$PROVIDER ingest FAILED* — harvest produced 0 records. Check harvester config and source data."
         write_hub_status "$PROVIDER" failed --error="Harvest produced 0 records"
@@ -397,7 +398,7 @@ Node keys rotate every ~180 days; see scripts/SCRIPTS.md for details."
     fi
     sync_step_to_s3 harvest "$HARVEST_TS_DIR"
 
-    slack_notify_resilient ":white_check_mark: *$PROVIDER harvest complete* (${HARVEST_RECORD_COUNT} records${_delivery_note}) — starting mapping"
+    slack_notify_resilient ":white_check_mark: *$PROVIDER harvest complete* (${HARVEST_RECORD_COUNT} records${_delivery_note}${_tally_note}) — starting mapping"
 else
     print_step "Skipping harvest (using existing data)..."
     HARVEST_TS_DIR=$(find_latest_data "$PROVIDER" harvest) \
@@ -406,7 +407,7 @@ fi
 
 if [ "$HARVEST_ONLY" = true ]; then
     write_hub_status "$PROVIDER" complete
-    slack_notify ":white_check_mark: *$PROVIDER harvest complete* (${HARVEST_RECORD_COUNT} records)"
+    slack_notify ":white_check_mark: *$PROVIDER harvest complete* (${HARVEST_RECORD_COUNT} records${_tally_note:-})"
     log_info "Harvest-only mode - stopping here"
     END_TIME=$(date +%s)
     DURATION=$((END_TIME - START_TIME))

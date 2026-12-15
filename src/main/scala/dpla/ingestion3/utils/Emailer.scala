@@ -4,6 +4,7 @@ import com.amazonaws.regions.Regions
 import com.amazonaws.services.simpleemail._
 import com.amazonaws.services.simpleemail.model._
 import dpla.ingestion3.confs.i3Conf
+import dpla.ingestion3.harvesters.HarvestTally
 import net.lingala.zip4j.ZipFile
 import net.lingala.zip4j.model.{ExcludeFileFilter, ZipParameters}
 
@@ -159,7 +160,7 @@ object Emailer {
       .filter(p => new File(p).exists())
       .map(formatMergeStats)
 
-    val body = emailBody(_summary, mergeSection)
+    val body = emailBody(_summary, List(harvestTallySection(mapOutput), mergeSection).flatten)
 
     val attachment: Option[File] = zip(zipped_logs, mapOutput) match {
       case Some(z) => if (z.length() < 7485760) Some(z) else None
@@ -173,6 +174,18 @@ object Emailer {
       attachment = attachment
     )
   }
+
+  /** The harvest's comparison with the hub's published total, for hubs whose
+    * harvester takes one (see [[HarvestTally]]). The mapping copied the figures
+    * into its own `_MANIFEST` when it read the harvest, so they are here
+    * whether or not the harvest still is. None when there are none.
+    */
+  private[utils] def harvestTallySection(mapOutput: String): Option[String] =
+    scala.util.Try {
+      val source = Source.fromFile(s"$mapOutput/_MANIFEST")
+      try HarvestTally.parse(source.getLines().toList)
+      finally source.close()
+    }.toOption.flatMap(HarvestTally.report)
 
   /**
     * Parse a NaraMergeUtil _SUMMARY.txt and return a short plain-text section
@@ -231,7 +244,7 @@ object Emailer {
     val zipped_logs =
       s"$mapOutput/_LOGS/logs.zip" // FIXME provider-date-mapping-logs.zip
 
-    val body = emailBody(_summary)
+    val body = emailBody(_summary, harvestTallySection(mapOutput).toList)
 
     val attachment: Option[File] = zip(zipped_logs, mapOutput) match {
       case Some(z) => if (z.length() < 7485760) Some(z) else None
@@ -247,7 +260,7 @@ object Emailer {
     )
   }
 
-  private def emailBody(summaryFile: String, mergeSection: Option[String] = None): String = {
+  private def emailBody(summaryFile: String, extraSections: List[String] = Nil): String = {
     // READ in _SUMMARY file
     val source: BufferedSource = Source.fromFile(summaryFile)
     val lines =
@@ -258,11 +271,10 @@ object Emailer {
       }
     // The last five lines of the mapping _SUMMARY reference local log file paths
     // that are meaningless to external recipients, so we drop them.
-    // The merge delete stats section (NARA only) is appended after the mapping
-    // summary so the normal output comes first, with the extra stats at the end.
-    val mergePart = mergeSection.map(s => List(s)).getOrElse(Nil)
+    // The extra sections (a Primo hub's harvest tally, NARA's merge stats) are
+    // appended after the mapping summary so the normal output comes first.
     List
-      .concat(List("<pre>"), prefix, lines.dropRight(5), mergePart, suffix, List("</pre>"))
+      .concat(List("<pre>"), prefix, lines.dropRight(5), extraSections, suffix, List("</pre>"))
       .mkString("\n")
   }
 

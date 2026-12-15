@@ -644,6 +644,34 @@ read_manifest_count() {
     [[ "${raw}" =~ ^[0-9]+$ ]] && echo "$raw" || echo "0"
 }
 
+# read_manifest_value <path> <key> — the value of one "Key: value" line of a
+# _MANIFEST, trimmed. Prints nothing when the file or the key is missing.
+read_manifest_value() {
+    [[ -f "$1" ]] || return 0
+    grep "^$2: " "$1" 2>/dev/null | head -1 | cut -d: -f2- | sed 's/^ *//; s/ *$//'
+}
+
+# harvest_tally_note <harvest _MANIFEST> — how the harvest compared with the
+# total its hub publishes, as a phrase for a Slack message, with a leading
+# separator. Prints nothing for a harvest whose manifest holds no tally: only
+# the Primo harvester records one (HarvestTally.scala).
+#
+# Example: "; 971958 of 972059 published, 101 short (0.010%)"
+harvest_tally_note() {
+    local manifest="$1" published harvested gap percent
+    gap=$(read_manifest_value "$manifest" "Tally gap")
+    [[ -n "$gap" ]] || return 0
+    if [[ "$gap" = "not verified" ]]; then
+        echo "; published total not verified"
+        return 0
+    fi
+    published=$(read_manifest_value "$manifest" "Published total")
+    harvested=$(read_manifest_value "$manifest" "Harvested of published")
+    percent=$(read_manifest_value "$manifest" "Tally gap percent")
+    [[ "$gap" =~ ^[0-9]+$ && "$published" =~ ^[0-9]+$ && "$harvested" =~ ^[0-9]+$ ]] || return 0
+    echo "; $harvested of $published published, $gap short${percent:+ ($percent%)}"
+}
+
 # =============================================================================
 # JSONL ID Uniqueness Check
 # =============================================================================
