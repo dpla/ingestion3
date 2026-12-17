@@ -8,12 +8,15 @@ Run: python3 scripts/tests/test-pipeline-preflights.py
 """
 
 import contextlib
+import http.server
 import importlib.util
 import io
 import json
 import re
 import subprocess
 import sys
+import tempfile
+import threading
 import types
 import unittest
 from datetime import datetime, timezone
@@ -210,6 +213,126 @@ class S3DeliveryCheckTest(unittest.TestCase):
     def test_needs_a_hub(self):
         with quiet():
             self.assertFalse(pf._check_s3_endpoint("s3://dpla-hub-fl/", None))
+
+
+class PrimoEndpointTest(unittest.TestCase):
+    """The Primo check: runs the real probe script against a local server."""
+
+    CONF = """\
+mississippi.harvest.type = "api"
+mississippi.harvest.apiKey = "SECRETKEY"
+mississippi.harvest.discovery.viewParams = "vid=01USM_INST:MDL,tab=MDL,scope=MDL"
+mississippi.harvest.discovery.endpoint = "{url}"
+getty.harvest.type = "api"
+getty.harvest.apiKey = "SECRETKEY"
+getty.harvest.discovery.viewParams = "vid=DPLA,tab=dpla,scope=DPLA"
+getty.harvest.discovery.endpoint = "{url}"
+ia.harvest.type = "api"
+# ia.harvest.discovery.viewParams = "vid=NO"
+"""
+
+    def check(self, hub, status=200, conf=None, box=True):
+        """Run check_primo_endpoint(hub) against a server answering `status`."""
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.path)
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(f"error for {self.path}".encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        out = io.StringIO()
+        sent = []
+
+        def fake_ssm(cmd, **kw):
+            sent.append(cmd)
+            return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, check=True).stdout
+
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                url = f"http://127.0.0.1:{server.server_port}/search"
+                Path(d, "i3.conf").write_text(self.CONF.format(url=url) if conf is None else conf)
+                with mock.patch.dict(pf.CONF_REPO, {"path": d}), \
+                        mock.patch.object(pf, "INSTANCE_ID", "i-0" if box else ""), \
+                        mock.patch.object(pf, "ssm_run", side_effect=fake_ssm), \
+                        contextlib.redirect_stdout(out):
+                    passed = pf.check_primo_endpoint(hub)
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertNotIn("SECRETKEY", out.getvalue() + "".join(sent))
+        self.assertEqual(bool(sent), box)
+        return passed, out.getvalue(), seen
+
+    def test_accepted_request_passes(self):
+        passed, _, seen = self.check("mississippi")
+        self.assertTrue(passed)
+        self.assertEqual(len(seen), 1)
+        for part in ("vid=01USM_INST%3AMDL", "scope=MDL", "limit=1", "apikey=SECRETKEY"):
+            self.assertIn(part, seen[0])
+
+    def test_runs_without_ssm_on_the_box(self):
+        self.assertTrue(self.check("mississippi", box=False)[0])
+        self.assertFalse(self.check("mississippi", status=403, box=False)[0])
+
+    def test_refusals_fail(self):
+        for status in (400, 401, 403):
+            passed, text, _ = self.check("mississippi", status=status)
+            self.assertFalse(passed)
+            self.assertIn(f"HTTP {status}", text)
+
+    def test_refusal_only_warns_for_an_exit_node_hub(self):
+        passed, text, _ = self.check("getty", status=403)
+        self.assertTrue(passed)
+        self.assertIn("exit node", text)
+
+    def test_other_errors_only_warn(self):
+        for status in (429, 500, 503):
+            self.assertTrue(self.check("mississippi", status=status)[0])
+
+    def test_missing_settings_fail(self):
+        self.assertFalse(self.check("mississippi", conf='mississippi.harvest.apiKey = "SECRETKEY"\n')[0])
+
+    def test_exit_node_hubs_match_ingest_sh(self):
+        text = (HERE.parent / "ingest.sh").read_text()
+        hubs = re.search(r"^\s*([a-z0-9|_-]+)\)\s*TAILSCALE_EXIT_NODE=", text, re.M).group(1)
+        self.assertEqual(set(hubs.split("|")), pf.EXIT_NODE_HUBS)
+
+    def test_is_primo_hub(self):
+        with tempfile.TemporaryDirectory() as d:
+            conf = Path(d, "i3.conf")
+            conf.write_text(self.CONF)
+            self.assertTrue(pf.is_primo_hub("getty", str(conf)))
+            self.assertFalse(pf.is_primo_hub("ia", str(conf)))
+
+    def run_main(self, hub, conf_exists):
+        """Run preflight's main() --endpoint-only; return the exit code and the Primo calls."""
+        with tempfile.TemporaryDirectory() as d:
+            conf = Path(d, "i3.conf")
+            if conf_exists:
+                conf.write_text(self.CONF)
+            text = re.sub(r"(?m)^#.*$", "", self.CONF)
+            with mock.patch.object(pf, "CONF_PATH", str(conf)), \
+                    mock.patch.object(pf, "INSTANCE_ID", "i-0"), \
+                    mock.patch.object(pf, "_hub_conf_text", return_value=text), \
+                    mock.patch.object(pf, "ssm_run", return_value=""), \
+                    mock.patch.object(pf, "check_instance_state", return_value=True) as started, \
+                    mock.patch.object(pf, "check_primo_endpoint", return_value=False) as primo, \
+                    mock.patch.object(sys, "argv", ["x", "--hub", hub, "--endpoint-only", "--non-interactive"]), \
+                    quiet(), self.assertRaises(SystemExit) as cm:
+                pf.main()
+        return cm.exception.code, primo.call_count, started.call_count
+
+    def test_main_checks_primo_hubs_only(self):
+        for conf_exists in (True, False):  # an operator's machine, GitHub Actions
+            self.assertEqual(self.run_main("mississippi", conf_exists), (1, 1, 1))
+            self.assertEqual(self.run_main("ia", conf_exists)[:2], (0, 0))
 
 
 # ---------- 4_launch_indexer.py ----------
