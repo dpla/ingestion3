@@ -16,6 +16,15 @@ on:
         required: false
         type: string
         default: ''
+      mode:
+        description: '(Standard hubs) full: publish and email the hub · harvest only: stop after the harvest · hold back: run every step, but upload nothing to S3 and send no hub email'
+        required: false
+        type: choice
+        options:
+          - full
+          - harvest only
+          - hold back
+        default: full
       override:
         description: 'NARA: YYYYMM month · Smithsonian: YYYY-MM-DD delivery date · Community Webs: YYYYMMDD_HHMMSS timestamp · leave blank to auto-detect'
         required: false
@@ -88,6 +97,29 @@ jobs:
         run: |
           if [[ ! "$HUB" =~ $HUB_RE ]]; then  # unquoted, so bash treats it as a regex
             echo "::error::Invalid hub name: use lowercase letters, digits, '-' and '_' only (for example 'maryland' or 'community-webs')."
+            exit 1
+          fi
+
+      # Before the preflight, which can take 10+ minutes. A special-case hub must
+      # not ignore the mode: the operator would think its data was held back.
+      - name: Validate mode
+        env:
+          HUB: ${{ inputs.hub }}
+          MODE: ${{ inputs.mode }}
+          RESUME_FROM: ${{ inputs.resume_from }}
+        run: |
+          case "$MODE" in
+            ''|full) exit 0 ;;
+            'harvest only'|'hold back') ;;
+            *) echo "::error::Unknown mode."; exit 1 ;;
+          esac
+          case "$HUB" in
+            nara|smithsonian|si|community-webs)
+              echo "::error::Mode '$MODE' only works for standard hubs. Use 'full' for $HUB, or run its own script."
+              exit 1 ;;
+          esac
+          if [[ "$MODE" == "harvest only" && -n "$RESUME_FROM" ]]; then
+            echo "::error::Mode 'harvest only' can't be combined with resume_from, which skips the harvest."
             exit 1
           fi
 
@@ -186,6 +218,7 @@ jobs:
           CI: '1'
           HUB: ${{ inputs.hub }}
           RESUME_FROM: ${{ inputs.resume_from }}
+          MODE: ${{ inputs.mode }}
           OVERRIDE: ${{ inputs.override }}
           NARA_RUN_ID: ${{ inputs.nara_run_id }}
           NARA_SKIP_DELETE_CHECK: ${{ inputs.nara_skip_delete_check }}
@@ -226,6 +259,10 @@ jobs:
               # harvest.type from i3.conf on EC2 via SSM; no local conf needed.
               CMD=(python3 ingest_pipeline_python/3_launch_ingest.py "$HUB" --non-interactive)
               [[ -n "$RESUME_FROM" ]] && CMD+=(--resume-from "$RESUME_FROM")
+              case "$MODE" in
+                'harvest only') CMD+=(--harvest-only) ;;
+                'hold back')    CMD+=(--skip-s3-sync --skip-email) ;;
+              esac
               ;;
           esac
 

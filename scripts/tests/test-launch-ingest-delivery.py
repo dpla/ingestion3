@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests for --delivery in ingest_pipeline_python/3_launch_ingest.py.
+"""Tests for --delivery, the hold-back flags and the harvest.type lookup in
+ingest_pipeline_python/3_launch_ingest.py.
 
 Stubs S3 and never calls SSM, so it needs no AWS access.
 Run: python3 scripts/tests/test-launch-ingest-delivery.py
@@ -8,6 +9,8 @@ Run: python3 scripts/tests/test-launch-ingest-delivery.py
 import contextlib
 import importlib.util
 import io
+import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -130,6 +133,71 @@ class LaunchCommandTest(unittest.TestCase):
         cmd = li.build_launch_command("bpl", "")
         self.assertIn("nohup bash ", cmd)
         self.assertNotIn("env ", cmd)
+
+
+class HoldBackTest(unittest.TestCase):
+    def launched(self, *argv):
+        """The command main() sends to the box."""
+        sent = []
+
+        def fake_run(cmd, **kw):
+            sent.append(cmd)
+            out = "cmd-1" if "send-command" in cmd else "Success\t\t"
+            return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+        with mock.patch.object(sys, "argv", ["x", "bpl", "--non-interactive", *argv]), \
+                mock.patch.object(li, "get_harvest_type", return_value="localoai"), \
+                mock.patch.object(li.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(li.time, "sleep"), \
+                mock.patch.object(li, "confirm_ingest_running"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            li.main()
+        return json.loads(sent[0][sent[0].index("--parameters") + 1])["commands"][0]
+
+    def test_flags_reach_ingest_sh(self):
+        cmd = self.launched("--skip-s3-sync", "--skip-email")
+        self.assertIn("/ingest.sh bpl --skip-email --skip-s3-sync >", cmd)
+
+    def test_off_by_default(self):
+        self.assertIn("/ingest.sh bpl >", self.launched())
+
+
+class HarvestTypeTest(unittest.TestCase):
+    def lookup(self, answer, fallback=(None, "api"), ci=True):
+        out = io.StringIO()
+        with mock.patch.object(li, "ssm_run", return_value=answer), \
+                mock.patch.object(li, "lookup_hub_in_conf", return_value=fallback), \
+                mock.patch.dict(li.os.environ, {"GITHUB_ACTIONS": "true" if ci else ""}), \
+                contextlib.redirect_stdout(out):
+            return li.get_harvest_type("getty"), out.getvalue()
+
+    def test_reads_the_box(self):
+        self.assertEqual(self.lookup('getty.harvest.type="api"\nCONF_READ'), ("api", ""))
+
+    def test_no_answer_warns(self):
+        harvest_type, text = self.lookup("")
+        self.assertEqual(harvest_type, "api")
+        self.assertIn("::warning title=3_launch_ingest.py::Couldn't read getty", text)
+
+    def test_hub_missing_on_the_box_warns(self):
+        self.assertIn("The box's i3.conf has no harvest.type for getty", self.lookup("CONF_READ")[1])
+
+    def test_no_annotation_outside_github(self):
+        text = self.lookup("", ci=False)[1]
+        self.assertIn("Warning:", text)
+        self.assertNotIn("::warning", text)
+
+    def test_default_timeout_is_one_ssm_accepts(self):
+        sent = []
+
+        def fake_run(cmd, **kw):
+            sent.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="stop here")
+
+        with mock.patch.object(li.subprocess, "run", side_effect=fake_run), \
+                contextlib.redirect_stderr(io.StringIO()):
+            li.ssm_run("true")
+        self.assertGreaterEqual(int(sent[0][sent[0].index("--timeout-seconds") + 1]), 30)
 
 
 if __name__ == "__main__":

@@ -53,6 +53,7 @@ Two workflows are available under **Actions → Launch Hub Ingest / Monthly Hub 
 **Launch Hub Ingest** inputs:
 - `hub` (required) — short name, e.g. `bpl`, `ohio`, `nara`, `smithsonian`
 - `resume_from` (optional) — resume standard hubs from `mapping`, `enrichment` or `jsonl`
+- `mode` (optional, standard hubs only) — `full` (default) publishes to S3 and emails the hub. `harvest only` stops after the harvest. `hold back` runs every step but uploads nothing to S3 and sends no hub email; see "To look at a run before publishing it" under Step 3
 - `override` (optional) — NARA: `YYYYMM`; Smithsonian: `YYYY-MM-DD`; Community Webs: `YYYYMMDD_HHMMSS`
 
 **Monthly Hub Batch** inputs:
@@ -159,6 +160,7 @@ Checks the EC2 instance state, repo freshness on EC2 (`ingestion3` + `ingestion3
   - **Check errors** fail it too: the bucket can't be listed, or the picker errors or gives no result. Fix the access or setup and rerun.
   - The one exception: if only the lookup of published snapshots in `s3://dpla-master-dataset/` fails, it warns and passes, because the harvest repeats that check on the box.
   - A delivery from an earlier month that hasn't been published passes, with a warning.
+- For a Primo hub (one with `harvest.discovery.viewParams` in i3.conf), it sends one search from the box, using the API key in the box's i3.conf. It fails if Primo refuses it (HTTP 400, 401 or 403). Anything else that isn't an answer, such as a timeout, only warns. Getty also only warns when refused, because its harvest goes out through a Tailscale exit node and this check doesn't.
 
 Flag options:
 ```bash
@@ -221,6 +223,22 @@ Through `aws ssm send-command` there is no terminal to answer the prompt, so add
 aws ssm send-command --profile dpla --instance-ids <ingest-instance-id> --document-name AWS-RunShellScript \
   --parameters 'commands=["sudo -u ec2-user bash -lc \"cd /home/ec2-user/ingestion3 && source .env && bash scripts/communication/send-ingest-email.sh --yes <hub>\""]'
 ```
+
+To look at a run before publishing it (for example, a hub's first run on a new harvest path):
+
+```bash
+python3 3_launch_ingest.py <hub> --skip-email --skip-s3-sync
+```
+
+This is what `hold back` does in the GitHub Actions form. Every step runs, and the output stays on the box. `--skip-s3-sync` alone still emails the hub.
+
+To publish it afterwards, upload all four steps, not just the JSONL: the monthly Parquet export is built from the enrichment. On EC2 as `ec2-user`, from the ingestion3 checkout:
+
+```bash
+for step in harvest mapping enrichment jsonl; do ./scripts/s3-sync.sh <hub> "$step" || break; done
+```
+
+Then send the email with `send-ingest-email.sh`, as above.
 
 **Monitoring a running ingest:**
 

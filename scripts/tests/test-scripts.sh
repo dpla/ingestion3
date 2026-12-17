@@ -1604,7 +1604,7 @@ main() {
         run_test "resolve_file_delivery.py tests" "python3 '$TEST_DIR/test-resolve-file-delivery.py'"
     fi
     if [[ -f "$TEST_DIR/test-launch-ingest-delivery.py" ]]; then
-        run_test "3_launch_ingest.py --delivery tests" "python3 '$TEST_DIR/test-launch-ingest-delivery.py'"
+        run_test "3_launch_ingest.py tests" "python3 '$TEST_DIR/test-launch-ingest-delivery.py'"
     fi
     if [[ -f "$TEST_DIR/test-pipeline-preflights.py" ]]; then
         run_test "preflight, indexer, post-indexer and monthly batch checks" "python3 '$TEST_DIR/test-pipeline-preflights.py'"
