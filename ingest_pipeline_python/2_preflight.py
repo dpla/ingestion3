@@ -1088,7 +1088,11 @@ try:
     with urllib.request.urlopen(request, timeout=60) as response:
         done(response.status)
 except urllib.error.HTTPError as e:
-    done(e.code, e.read(2000).decode("utf-8", "replace").replace(key, "REDACTED"))
+    try:
+        body = e.read(2000).decode("utf-8", "replace").replace(key, "REDACTED")
+    except Exception:
+        body = ""
+    done(e.code, body)
 except Exception as e:
     done("NO_ANSWER", str(e).replace(key, "REDACTED"))
 """
@@ -1102,7 +1106,8 @@ def check_primo_endpoint(hub):
     """
     header("6. Endpoint reachability")
     info(f"Primo search for {hub}: one request from the box (limit=1)")
-    conf = f"{CONF_REPO['path']}/i3.conf"
+    # Over SSM, the box's own copy; on the box itself, the conf this run reads (I3_CONF).
+    conf = f"{CONF_REPO['path']}/i3.conf" if INSTANCE_ID else CONF_PATH
     try:
         if INSTANCE_ID:
             out = ssm_run(f"python3 - {shlex.quote(hub)} {shlex.quote(conf)} <<'PRIMO_PROBE_END'\n"

@@ -235,10 +235,10 @@ This is what `hold back` does in the GitHub Actions form. Every step runs, and t
 To publish it afterwards, upload all four steps, not just the JSONL: the monthly Parquet export is built from the enrichment. On EC2 as `ec2-user`, from the ingestion3 checkout:
 
 ```bash
-for step in harvest mapping enrichment jsonl; do ./scripts/s3-sync.sh <hub> "$step" || break; done
+./scripts/s3-sync.sh <hub> harvest && ./scripts/s3-sync.sh <hub> mapping && ./scripts/s3-sync.sh <hub> enrichment && ./scripts/s3-sync.sh <hub> jsonl && echo "All four uploaded."
 ```
 
-Then send the email with `send-ingest-email.sh`, as above.
+Only send the email with `send-ingest-email.sh`, as above, once it prints `All four uploaded.` If a sync fails, the rest don't run; fix it and run the line again.
 
 **Monitoring a running ingest:**
 

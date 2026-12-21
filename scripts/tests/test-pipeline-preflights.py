@@ -259,6 +259,7 @@ ia.harvest.type = "api"
                 url = f"http://127.0.0.1:{server.server_port}/search"
                 Path(d, "i3.conf").write_text(self.CONF.format(url=url) if conf is None else conf)
                 with mock.patch.dict(pf.CONF_REPO, {"path": d}), \
+                        mock.patch.object(pf, "CONF_PATH", str(Path(d, "i3.conf"))), \
                         mock.patch.object(pf, "INSTANCE_ID", "i-0" if box else ""), \
                         mock.patch.object(pf, "ssm_run", side_effect=fake_ssm), \
                         contextlib.redirect_stdout(out):
