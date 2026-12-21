@@ -13,6 +13,7 @@ Usage (from the repo root):
     python3 ingest_pipeline_python/3_launch_ingest.py florida --delivery s3://dpla-hub-fl/SSDN-2026-Q4-submission.jsonl
     python3 ingest_pipeline_python/3_launch_ingest.py bpl --resume-from mapping
     python3 ingest_pipeline_python/3_launch_ingest.py bpl --skip-email  # no partner summary email
+    python3 ingest_pipeline_python/3_launch_ingest.py bpl --skip-email --skip-s3-sync  # hold everything back
     python3 ingest_pipeline_python/3_launch_ingest.py bpl --no-prune    # don't offer to delete old runs
 
 Before launching (interactive runs only), it shows a dry run of
@@ -76,8 +77,11 @@ def _profile_args() -> list[str]:
     return ["--profile", AWS_PROFILE] if AWS_PROFILE else []
 
 
-def ssm_run(shell_cmd: str, timeout_seconds: int = 20) -> str:
-    """Run a short command on the EC2 box via SSM and return stdout."""
+def ssm_run(shell_cmd: str, timeout_seconds: int = 30) -> str:
+    """Run a short command on the EC2 box via SSM and return stdout.
+
+    SSM rejects a timeout_seconds under 30.
+    """
     encoded = base64.b64encode(shell_cmd.encode()).decode("ascii")
     wrapped = f"sudo -u ec2-user bash -lc 'echo {encoded} | base64 -d | bash -l'"
     params  = json.dumps({"commands": [wrapped]})
@@ -176,25 +180,41 @@ def aws_s3_ls(s3_path: str) -> str:
 
 
 # ── i3.conf helpers ───────────────────────────────────────────────────────────
+def _warn(msg: str) -> None:
+    """Print a warning; in GitHub Actions, also show it on the run's summary page."""
+    print(f"  Warning: {msg}", flush=True)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print(f"::warning title=3_launch_ingest.py::{msg}", flush=True)
+
+
 def get_harvest_type(hub: str) -> str:
     """Return harvest.type for hub, reading from EC2 conf via SSM.
 
-    Falls back to the local i3.conf (via helper_scripts/hub_conf.py) if
-    the SSM grep returns empty — e.g. because the box's conf repo is stale or
-    the SSM call fails quietly.
+    Falls back to lookup_hub_in_conf (helper_scripts/hub_conf.py), which reads
+    the local i3.conf, or the box's when there is no local one (GitHub
+    Actions). Warns when it does, since the ingest itself uses the box's conf.
     """
+    out = ""
     try:
-        out = ssm_run(f"grep '^{hub}\\.harvest\\.type' {CONF_PATH} 2>/dev/null || echo ''")
+        # CONF_READ tells "the box answered, but has no such line" from "no answer".
+        out = ssm_run(f"grep '^{hub}\\.harvest\\.type' {CONF_PATH}; "
+                      f"[ -r {CONF_PATH} ] && echo CONF_READ")
         m = re.search(r'=\s*"?([^"\s]+)"?', out)
         if m:
             return m.group(1)
-    except Exception:
-        pass
+    except Exception as e:  # noqa: BLE001 — the fallback below still applies
+        print(f"  (SSM read failed: {e})", file=sys.stderr, flush=True)
 
-    # SSM returned nothing — fall back to local conf.
+    if "CONF_READ" in out:
+        problem = f"The box's i3.conf has no harvest.type for {hub}"
+    else:
+        problem = f"Couldn't read {hub}'s harvest.type from the box's i3.conf"
     _, harvest_type = lookup_hub_in_conf(hub)
     if harvest_type:
-        print(f"  (harvest.type read from local conf — EC2 conf may be stale)")
+        _warn(f"{problem}; using '{harvest_type}' from the fallback conf lookup. "
+              "The ingest uses the box's copy, which may be out of date.")
+    else:
+        _warn(f"{problem}, and the fallback conf lookup found none either.")
     return harvest_type or ""
 
 
@@ -392,6 +412,12 @@ def main() -> None:
              "ingest.sh; the EC2 checkout must include it).",
     )
     parser.add_argument(
+        "--skip-s3-sync",
+        action="store_true",
+        help="Don't upload anything to S3, the JSONL included (passes --skip-s3-sync to "
+             "ingest.sh). The partner email still goes out unless --skip-email is also given.",
+    )
+    parser.add_argument(
         "--no-prune", action="store_true",
         help="Don't check for or delete old runs of this hub on the box before launching.",
     )
@@ -477,6 +503,8 @@ def main() -> None:
         extra = ""
     if args.skip_email:
         extra += " --skip-email"
+    if args.skip_s3_sync:
+        extra += " --skip-s3-sync"
     # Old-run prune: interactive only, since it deletes from the box and needs
     # a yes. CI launches (--non-interactive) never prune.
     if not args.non_interactive and not args.no_prune and prune_preview(hub):

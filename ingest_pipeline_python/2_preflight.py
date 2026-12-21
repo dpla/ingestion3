@@ -710,6 +710,49 @@ def print_special_case_banner(hub):
     return True
 
 
+def _hub_conf_text(hub, conf_path):
+    """i3.conf with comments stripped, from conf_path or, when that doesn't
+    exist, the hub's lines of the box's copy. None if neither can be read."""
+    if os.path.exists(conf_path):
+        with open(conf_path, "r", encoding="utf-8") as f:
+            text = f.read()
+    elif INSTANCE_ID:
+        # Local conf not present (e.g. GHA runner) — read from EC2 via SSM.
+        # Use the EC2-side path, not conf_path (which is the local/runner path).
+        # grep only the hub's lines rather than cat-ing the whole file: i3.conf
+        # exceeds SSM's ~48 KB StandardOutputContent limit, so a full cat gets
+        # truncated and hubs near the end of the file are silently dropped.
+        ec2_conf = f"{CONF_REPO['path']}/i3.conf"
+        # Validate hub name before interpolating into the shell command.
+        if not re.fullmatch(r"[a-z0-9_-]+", hub):
+            return None
+        safe_pattern = shlex.quote(f"^[[:space:]]*{hub}[.]")
+        safe_conf    = shlex.quote(ec2_conf)
+        try:
+            text = ssm_run(
+                f"grep -E {safe_pattern} {safe_conf} 2>/dev/null || echo ''",
+                timeout_seconds=30,
+            )
+        except Exception:
+            return None
+        if not text.strip():
+            return None
+    else:
+        return None
+
+    # Strip comments (# ... or // ...) to simplify matching.
+    text = re.sub(r"(?m)^\s*(#|//).*$", "", text)
+    text = re.sub(r"(?<!:)//[^\n]*", "", text)  # trailing //-style comments
+    return text
+
+
+def is_primo_hub(hub, conf_path=CONF_PATH):
+    """Whether the hub is harvested from Primo: i3.conf names its Primo view."""
+    text = _hub_conf_text(hub, conf_path) or ""
+    return bool(re.search(
+        rf"""(?m)^\s*{re.escape(hub)}\.harvest\.discovery\.viewParams\s*[=:]\s*["'][^"']""", text))
+
+
 def lookup_hub_in_conf(hub, conf_path=CONF_PATH):
     """
     Parse i3.conf (HOCON) and return (endpoint, harvest_type) for the hub.
@@ -728,36 +771,9 @@ def lookup_hub_in_conf(hub, conf_path=CONF_PATH):
         illinois.harvest.type = "oai"
         illinois.harvest.endpoint = "https://..."
     """
-    if os.path.exists(conf_path):
-        with open(conf_path, "r", encoding="utf-8") as f:
-            text = f.read()
-    elif INSTANCE_ID:
-        # Local conf not present (e.g. GHA runner) — read from EC2 via SSM.
-        # Use the EC2-side path, not conf_path (which is the local/runner path).
-        # grep only the hub's lines rather than cat-ing the whole file: i3.conf
-        # exceeds SSM's ~48 KB StandardOutputContent limit, so a full cat gets
-        # truncated and hubs near the end of the file are silently dropped.
-        ec2_conf = f"{CONF_REPO['path']}/i3.conf"
-        # Validate hub name before interpolating into the shell command.
-        if not re.fullmatch(r"[a-z0-9_-]+", hub):
-            return None, None
-        safe_pattern = shlex.quote(f"^[[:space:]]*{hub}[.]")
-        safe_conf    = shlex.quote(ec2_conf)
-        try:
-            text = ssm_run(
-                f"grep -E {safe_pattern} {safe_conf} 2>/dev/null || echo ''",
-                timeout_seconds=30,
-            )
-        except Exception:
-            return None, None
-        if not text.strip():
-            return None, None
-    else:
+    text = _hub_conf_text(hub, conf_path)
+    if text is None:
         return None, None
-
-    # Strip comments (# ... or // ...) to simplify matching.
-    text = re.sub(r"(?m)^\s*(#|//).*$", "", text)
-    text = re.sub(r"(?<!:)//[^\n]*", "", text)  # trailing //-style comments
 
     endpoint = None
     harvest_type = None
@@ -1031,6 +1047,107 @@ def _check_s3_endpoint(s3_path, hub):
     return False
 
 
+# Hubs ingest.sh harvests through a Tailscale exit node (its TAILSCALE_EXIT_NODE
+# case block). The check below goes out from the box's own address instead.
+EXIT_NODE_HUBS = {"getty", "njde"}
+
+# What PrimoIdDiscovery.RefusalStatuses treats as the tenant refusing a request.
+PRIMO_REFUSALS = {"400", "401", "403"}
+
+# Runs on the box: sends one Primo search with the settings in its i3.conf and
+# prints PRIMO_STATUS=<HTTP status, NO_CONF or NO_ANSWER> and PRIMO_DETAIL=<text>.
+# The API key is read there so that it never appears in an SSM command or a log.
+# The query is a plain word, not the hub's own: a whole-view query can take
+# Primo 30 seconds, and only whether the request is accepted matters here.
+PRIMO_PROBE = r"""
+import re, sys, urllib.error, urllib.parse, urllib.request
+hub, conf = sys.argv[1:3]
+def done(status, detail=""):
+    print("PRIMO_STATUS=%s" % status)
+    print("PRIMO_DETAIL=%s" % " ".join(detail.split())[:300])
+    sys.exit(0)
+try:
+    with open(conf, encoding="utf-8") as f:
+        text = f.read()
+except OSError as e:
+    done("NO_CONF", "can't read %s: %s" % (conf, e))
+def setting(name):
+    found = re.findall(r'(?m)^\s*' + re.escape(hub + ".harvest." + name) + r'\s*[=:]\s*"([^"]*)"', text)
+    return found[-1].strip() if found else ""
+view = setting("discovery.viewParams")
+key = setting("discovery.apiKey") or setting("apiKey")
+if not view or not key:
+    done("NO_CONF", "%s has no harvest.%s for %s" % (conf, "apiKey" if view else "discovery.viewParams", hub))
+endpoint = setting("discovery.endpoint") or "https://api-na.hosted.exlibrisgroup.com/primo/v1/search"
+params = [tuple(x.strip() for x in p.split("=", 1)) for p in view.split(",") if "=" in p]
+params += [("q", "any,contains,history"), ("offset", "0"), ("limit", "1"), ("apikey", key)]
+# The harvester's HTTP client, so a filter on user agents answers both the same.
+request = urllib.request.Request(endpoint + "?" + urllib.parse.urlencode(params),
+                                 headers={"User-Agent": "Java-http-client/11"})
+try:
+    with urllib.request.urlopen(request, timeout=60) as response:
+        done(response.status)
+except urllib.error.HTTPError as e:
+    try:
+        body = e.read(2000).decode("utf-8", "replace").replace(key, "REDACTED")
+    except Exception:
+        body = ""
+    done(e.code, body)
+except Exception as e:
+    done("NO_ANSWER", str(e).replace(key, "REDACTED"))
+"""
+
+
+def check_primo_endpoint(hub):
+    """Send one Primo search from the box and fail if the tenant refuses it.
+
+    Only a refusal fails. A timeout or a server error says nothing about whether
+    the harvest will be let in, and the monthly batch skips a hub that fails here.
+    """
+    header("6. Endpoint reachability")
+    info(f"Primo search for {hub}: one request from the box (limit=1)")
+    # Over SSM, the box's own copy; on the box itself, the conf this run reads (I3_CONF).
+    conf = f"{CONF_REPO['path']}/i3.conf" if INSTANCE_ID else CONF_PATH
+    try:
+        if INSTANCE_ID:
+            out = ssm_run(f"python3 - {shlex.quote(hub)} {shlex.quote(conf)} <<'PRIMO_PROBE_END'\n"
+                          f"{PRIMO_PROBE}\nPRIMO_PROBE_END\n", timeout_seconds=90)
+        else:
+            r = subprocess.run([sys.executable, "-", hub, conf], input=PRIMO_PROBE,
+                               capture_output=True, text=True, timeout=90)
+            if r.returncode != 0:
+                raise RuntimeError(r.stderr.strip()[-500:])
+            out = r.stdout
+    except (RuntimeError, subprocess.TimeoutExpired) as e:
+        bad(f"Couldn't run the Primo check: {e}")
+        return False
+
+    res = dict(line.split("=", 1) for line in out.splitlines() if line.startswith("PRIMO_"))
+    status, detail = res.get("PRIMO_STATUS", ""), res.get("PRIMO_DETAIL", "")
+    if detail:
+        info(f"Detail: {detail}")
+    if status == "200":
+        ok("Primo accepted the request.")
+        return True
+    if status == "NO_CONF":
+        bad("The box's i3.conf is missing a Primo setting the harvest needs (see above).")
+        return False
+    if status in PRIMO_REFUSALS:
+        if hub in EXIT_NODE_HUBS:
+            warn(f"Primo refused the box's own address (HTTP {status}). {hub} is harvested through "
+                 "a Tailscale exit node, so the harvest may still work.")
+            return True
+        bad(f"Primo refused the request (HTTP {status}). The harvest would be refused too.")
+        info("Check the hub's API key and view in i3.conf, and that the hub allowlists the box's address.")
+        return False
+    if status == "429":
+        warn("Primo says too many requests (HTTP 429). If the hub's daily allowance is used up, "
+             "the harvest will stop; it resets at midnight GMT.")
+        return True
+    warn(f"No clear answer from Primo ({status or 'no result'}). The harvest may still work.")
+    return True
+
+
 def check_endpoint(endpoint, is_api=False, harvest_type=None, hub=None):
     ht = (harvest_type or "").lower()
     section_title = "6. Delivery path check" if ht == "file" else "6. Endpoint reachability"
@@ -1259,9 +1376,13 @@ def main():
     # check_endpoint(None, ...) silently pass.
     # Exception: api-type hubs (e.g. ia) may have their endpoint
     # hardcoded in the harvester class — skip the check rather than failing.
+    # Primo hubs have no harvest.endpoint either, but can be checked with a search.
     # (Deferred lookups skip this check here — they validate after EC2 starts.)
+    primo = False
     if hub and run_endpoint_check and endpoint is None and not _defer_conf_lookup:
-        if harvest_type == "api":
+        if harvest_type == "api" and is_primo_hub(hub):
+            primo = True
+        elif harvest_type == "api":
             info(f"Hub '{hub}' has no endpoint in i3.conf — endpoint is hardcoded in the harvester. Skipping endpoint check.")
             run_endpoint_check = False
         else:
@@ -1269,12 +1390,13 @@ def main():
             sys.exit(1)
 
     # File-type endpoints need SSM (the box must be up); HTTP/S endpoints don't.
+    # The Primo check runs on the box too, unless this already is the box.
     needs_box_for_endpoint = (
         run_endpoint_check
         and endpoint
         and not endpoint.startswith("s3://")
         and not re.match(r"^https?://", endpoint)
-    )
+    ) or (primo and bool(INSTANCE_ID))
 
     results = []
     try:
@@ -1303,7 +1425,9 @@ def main():
                 label = "Delivery path" if harvest_type == "file" else "Endpoint"
                 print(f"{label}: {endpoint}  (from EC2 conf, type={harvest_type or 'unknown'})")
             elif run_endpoint_check:
-                if harvest_type == "api":
+                if harvest_type == "api" and is_primo_hub(hub):
+                    primo = True
+                elif harvest_type == "api":
                     info(f"Hub '{hub}' has no endpoint in i3.conf — endpoint is hardcoded in the harvester. Skipping endpoint check.")
                     run_endpoint_check = False
                 else:
@@ -1318,7 +1442,9 @@ def main():
             results.append(("jar",                  check_jar_freshness(auto_rebuild=args.non_interactive)))
             results.append(("ownership",            check_target_ownership()))
             results.append(("disk",                 check_disk_space()))
-        if run_endpoint_check:
+        if primo:
+            results.append(("endpoint", check_primo_endpoint(hub)))
+        elif run_endpoint_check:
             results.append(("endpoint", check_endpoint(endpoint, is_api=is_api, harvest_type=harvest_type, hub=hub)))
     except RuntimeError as e:
         print()
