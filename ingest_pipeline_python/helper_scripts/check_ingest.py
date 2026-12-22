@@ -1,649 +1,638 @@
 #!/usr/bin/env python3
 """
-Check on a running (or recently finished) DPLA hub ingest.
+Check on a hub's ingest: is it running, which step is it on, did it publish.
 
-Reports the things that actually matter while you're waiting on a long ingest:
-  - What kind of harvest this is (type + endpoint, looked up from i3.conf).
-  - Whether ingest.sh is still alive, and its overall etime.
-  - Which stages have already completed (with record counts from _MANIFEST).
-  - Which stage is *currently running*, and:
-      - when that stage started
-      - how far through it we are (% complete, where derivable)
-      - current pacing (records/sec)
-      - ETA to end of the stage
+Sends one read-only command to the ingest EC2 through SSM. What it reports
+comes from:
+  - the running processes: which step is running, and since when. The Java
+    process names the step and the hub, so this works during a monthly batch
+    too, when ingest.sh's output isn't kept in <hub>-ingest.log
+  - the run folders in /home/ec2-user/data/<hub>/: what finished, and the
+    record counts. Each _MANIFEST names the folder it was built from, which is
+    how the steps of one run are matched up
+  - logs/status/<hub>.status: how ingest.sh ended, and why if it failed
+  - s3://dpla-master-dataset/<hub>/jsonl/: whether the result was published
 
-Handles multiple harvest types:
-  - oai            — OAI-PMH with offset encoded in resumption token
-                     (e.g. BPL via Digital Commonwealth: ...t(1485939):838750)
-  - localoai       — OAI-PMH with offset as separate fields in OaiRequestInfo
-                     (e.g. p2p: ...Some(502000),Some(1211330)))
-  - api            — REST API harvests (progress not derivable from log)
-  - file / nara    — file-based harvests (progress not meaningful)
+Anything it can't read is reported as unknown.
 
 Usage:
     python3 helper_scripts/check_ingest.py                  # prompts for hub
-    python3 helper_scripts/check_ingest.py p2p              # one-shot status check
+    python3 helper_scripts/check_ingest.py p2p
 """
 
 import argparse
-import base64
 import json
 import os
 import re
-import subprocess
+import shlex
 import sys
-import time
 from datetime import datetime
 
-# ---------- config ----------
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from hub_conf import INSTANCE_ID, s3_prefix, ssm_run  # noqa: E402
+
 DATA_ROOT = "/home/ec2-user/data"
-I3_HOME   = "/home/ec2-user/ingestion3"
-OAI_LOGS  = f"{I3_HOME}/logs"
+I3_HOME = "/home/ec2-user/ingestion3"
+MASTER = "s3://dpla-master-dataset"
 STAGES = ("harvest", "mapping", "enrichment", "jsonl")
 HUB_RE = re.compile(r"^[a-z0-9_-]+$")
 
-def _load_dotenv():
-    cfg = {}
-    env_file = os.path.normpath(
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".env")
-    )
-    if os.path.exists(env_file):
-        with open(env_file) as f:
-            for line in f:
-                line = line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    cfg[k.strip()] = os.path.expanduser(v.strip().strip('"').strip("'"))
-    creds = cfg.get("AWS_SHARED_CREDENTIALS_FILE")
-    if creds:
-        os.environ.setdefault("AWS_SHARED_CREDENTIALS_FILE", creds)
-    return cfg
-
-_env = _load_dotenv()
-_env_file_exists = os.path.exists(os.path.normpath(
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".env")
-))
-INSTANCE_ID = os.environ.get("INGEST_INSTANCE_ID") or _env.get("INGEST_INSTANCE_ID", "")
-AWS_PROFILE: str | None = (
-    os.environ.get("AWS_PROFILE")
-    or _env.get("AWS_PROFILE")
-    or ("dpla" if _env_file_exists else None)
-)
-_conf_repo = _env.get("INGESTION3_CONF_REPO",
-                       os.path.expanduser("~/Documents/Repos/ingestion3-conf"))
-CONF_PATH = os.environ.get("I3_CONF") or os.path.join(_conf_repo, "i3.conf")
-
-# Stage indicators — first matching keyword wins. Ordered most-specific first
-# (jsonl/enrichment before mapping before harvest) so e.g. "MappingEntry"
-# doesn't accidentally claim a line that's about JsonlEntry.
-STAGE_KEYWORDS = {
-    "jsonl":      ["JsonlEntry", "jsonl complete", ":white_check_mark: jsonl"],
-    "enrichment": ["EnrichEntry", "enrichment complete", ":white_check_mark: enrichment"],
-    "mapping":    ["MappingEntry", "IngestRemap", "mapping complete", ":white_check_mark: mapping"],
-    "harvest":    ["OaiMultiPageResponseBuilder", "OaiRequestInfo", "HarvestEntry",
-                   "OaiHarvester", "ApiHarvester", "FileHarvester",
-                   "harvest complete", ":white_check_mark: harvest"],
+# Hubs with their own pipeline and monitor.
+OWN_MONITOR = {
+    "nara": "special_cases/nara/check_nara.py",
+    "smithsonian": "special_cases/smithsonian/check_status_smithsonian.py",
+    "si": "special_cases/smithsonian/check_status_smithsonian.py",
+    "community-webs": "special_cases/community-webs/check_cw.py",
 }
-# Flat regex used by bash grep — covers all stages.
-ALL_STAGE_REGEX = (
-    "OaiMultiPageResponseBuilder|OaiRequestInfo|HarvestEntry|"
-    "OaiHarvester|ApiHarvester|FileHarvester|"
-    "MappingEntry|IngestRemap|EnrichEntry|JsonlEntry|"
-    "harvest complete|mapping complete|enrichment complete|jsonl complete"
-)
 
-# ---------- AWS / SSM helpers ----------
-def aws(args):
-    profile = [] if any(a.startswith("--profile") for a in args) else (["--profile", AWS_PROFILE] if AWS_PROFILE else [])
-    result = subprocess.run(["aws"] + profile + args, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise RuntimeError(f"aws {' '.join(args)} failed:\n{result.stderr.strip()}")
-    return result.stdout.strip()
+# Runs on the box and prints one JSON object. It only collects: every decision
+# is made here, where it can be tested. Times are epoch seconds, because the
+# box's clock and the reader's are in different timezones.
+PROBE = r'''
+import glob, json, os, re, subprocess, sys, time
+hub, data, i3, s3 = sys.argv[1:5]
+STAGES = ("harvest", "mapping", "enrichment", "jsonl")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+SECRET = re.compile(r"(?i)(api_?key=)[^&\s]+")
+out = {"now": time.time(), "hub": hub}
 
+def read(path, limit=300000):
+    """The last `limit` bytes of a file, or '' if it can't be read."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - limit))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
 
-def ssm_run(shell_cmd, timeout_seconds=60, poll_seconds=4):
-    encoded = base64.b64encode(shell_cmd.encode("utf-8")).decode("ascii")
-    wrapped = f"sudo -u ec2-user bash -lc 'echo {encoded} | base64 -d | bash -l'"
-    params = json.dumps({"commands": [wrapped]})
-    cmd_id = aws([
-        "ssm", "send-command",
-        "--instance-ids", INSTANCE_ID,
-        "--document-name", "AWS-RunShellScript",
-        "--timeout-seconds", str(timeout_seconds),
-        "--parameters", params,
-        "--query", "Command.CommandId",
-        "--output", "text",
-    ])
-    deadline = time.time() + timeout_seconds
-    while True:
-        time.sleep(poll_seconds)
-        status = aws([
-            "ssm", "get-command-invocation",
-            "--command-id", cmd_id,
-            "--instance-id", INSTANCE_ID,
-            "--query", "Status",
-            "--output", "text",
-        ])
-        if status not in ("Pending", "InProgress", "Delayed"):
+def epoch(stamp, fmt):
+    try:
+        return time.mktime(time.strptime(stamp, fmt))
+    except ValueError:
+        return None
+
+def clean(line, limit=400):
+    return SECRET.sub(r"\1REDACTED", ANSI.sub("", line)).strip()[:limit]
+
+def manifest(text):
+    fields = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if sep:
+            fields[key.strip().lower()] = value.strip()
+    count = re.sub(r"\D", "", fields.get("record count", ""))
+    return {"count": int(count) if count else None,
+            "input": os.path.basename(fields.get("input", "").rstrip("/")),
+            "endpoint": SECRET.sub(r"\1REDACTED", fields.get("endpoint", ""))[:200]}
+
+ps = subprocess.run(["ps", "-ww", "-eo", "pid=,etimes=,args="],
+                    stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout
+out["procs"] = []
+for line in ps.splitlines():
+    m = re.match(r"\s*(\d+)\s+(\d+)\s+(.*)", line)
+    if not m:
+        continue
+    age, args = int(m.group(2)), m.group(3)
+    if re.search(r"^(\S*/)?(bash|java|python3?) .*(\.sh\b|dpla\.ingestion3\.)|^(\S+ )*\S*aws s3 (sync|cp) ", args):
+        # Keep the parts that identify the process: Java's come after its flags.
+        j = args.find("dpla.ingestion3.")
+        out["procs"].append({"age": age, "args": clean(args if j < 0 else "java " + args[j:])})
+
+out["runs"] = {}
+for stage in STAGES:
+    runs = []
+    for d in glob.glob(os.path.join(data, hub, stage, "*")):
+        name = os.path.basename(d)
+        m = re.match(r"(\d{8}_\d{6})-", name)
+        if not m or not os.path.isdir(d):
+            continue
+        success = os.path.join(d, "_SUCCESS")
+        run = {"name": name, "start": epoch(m.group(1), "%Y%m%d_%H%M%S"),
+               "end": os.path.getmtime(success) if os.path.exists(success) else None}
+        run.update(manifest(read(os.path.join(d, "_MANIFEST"))))
+        runs.append(run)
+    out["runs"][stage] = sorted(runs, key=lambda r: r["name"])[-6:]
+
+path = os.path.join(i3, "logs", "status", hub + ".status")
+try:
+    status = json.loads(read(path) or "null")
+except ValueError:
+    status = None
+if status:
+    out["status"] = {"status": status.get("status"), "error": clean(status.get("error") or ""),
+                     "time": os.path.getmtime(path)}
+
+def tail(path):
+    lines = [clean(l, 200) for l in read(path, 20000).splitlines()]
+    return [l for l in lines if l][-8:]
+
+path = os.path.join(data, hub + "-ingest.log")
+if os.path.exists(path):
+    steps = re.findall(r"==> *(.*)", ANSI.sub("", read(path, 50000000)))
+    out["log"] = {"path": path, "time": os.path.getmtime(path), "size": os.path.getsize(path),
+                  "step": steps[-1].strip()[:200] if steps else "", "tail": tail(path)}
+
+def newest(prefix):
+    named = re.compile(re.escape(prefix + hub) + r"-(\d{8}_\d{6})\.log$")
+    found = [(m.group(1), os.path.join(i3, "logs", n)) for n in os.listdir(os.path.join(i3, "logs"))
+             for m in [named.match(n)] if m] if os.path.isdir(os.path.join(i3, "logs")) else []
+    return max(found) if found else (None, None)
+
+for key, prefix, pattern in (("oai_log", "oai-harvest-", r"cursor="),
+                             ("harvest_log", "harvest-", r"Looked up |OaiRequestInfo\(")):
+    stamp, path = newest(prefix)
+    if path:
+        lines = [l for l in read(path).splitlines()[1:] if re.search(pattern, l)]
+        # A spread over the tail, first and last included, to measure the pace.
+        if len(lines) > 12:
+            lines = [lines[i * (len(lines) - 1) // 11] for i in range(12)]
+        out[key] = {"path": path, "start": epoch(stamp, "%Y%m%d_%H%M%S"),
+                    "time": os.path.getmtime(path), "lines": [clean(l) for l in lines],
+                    "tail": tail(path) if key == "harvest_log" else []}
+
+for path in glob.glob(os.path.join(os.path.dirname(data), "monthly-batch-*.sh")):
+    m = re.search(r"(?m)^HUBS=\((.*)\)", read(path))
+    if m and any(path in p["args"] for p in out["procs"]):
+        out["batch"] = m.group(1).split()
+
+def aws(*args):
+    r = subprocess.run(("aws", "s3") + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       universal_newlines=True, timeout=40)
+    # `ls` exits 1 with nothing on stderr when the folder is empty.
+    if r.returncode != 0 and r.stderr.strip():
+        raise RuntimeError(r.stderr.strip()[-200:])
+    return r.stdout
+
+try:
+    base = s3 + "/jsonl/"
+    names = sorted(m.group(1) for m in re.finditer(r"PRE (\d{8}_\d{6}-[^/\s]+)/", aws("ls", base)))
+    out["s3"], usable = [], 0
+    newest_here = out["runs"]["jsonl"][-1]["name"] if out["runs"]["jsonl"] else ""
+    # Newest first, past any incomplete uploads, until there are two usable
+    # snapshots (this run's and the one before) and this run's has been reached.
+    for name in reversed(names):
+        if usable >= 2 and name < newest_here:
             break
-        if time.time() > deadline:
-            raise RuntimeError(f"SSM command {cmd_id} timed out after {timeout_seconds}s")
-    output = aws([
-        "ssm", "get-command-invocation",
-        "--command-id", cmd_id,
-        "--instance-id", INSTANCE_ID,
-        "--query", "StandardOutputContent",
-        "--output", "text",
-    ])
-    if status != "Success":
-        err = aws([
-            "ssm", "get-command-invocation",
-            "--command-id", cmd_id,
-            "--instance-id", INSTANCE_ID,
-            "--query", "StandardErrorContent",
-            "--output", "text",
-        ])
-        raise RuntimeError(f"SSM command ended with status {status}.\nSTDOUT:\n{output}\nSTDERR:\n{err}")
-    return output
+        there, when = {}, None
+        for line in aws("ls", base + name + "/").splitlines():
+            m = re.match(r"(\S+ \S+)\s+(\d+) (.+)", line)
+            if m:
+                there[m.group(3)] = int(m.group(2))
+                # When it was published. A later takedown rewrites the part
+                # files but not _SUCCESS.
+                if m.group(3) == "_SUCCESS":
+                    when = epoch(m.group(1), "%Y-%m-%d %H:%M:%S")
+        # Every file of the box's copy is there. Sizes can differ: a takedown
+        # edits the copy in S3. None when the box has no copy to compare.
+        local, whole = os.path.join(data, hub, "jsonl", name), None
+        if os.path.isdir(local):
+            whole = all(f in there
+                        for f in os.listdir(local) if f.startswith("part-") or f in ("_SUCCESS", "_MANIFEST"))
+        snap = {"name": name, "start": epoch(name[:15], "%Y%m%d_%H%M%S"), "time": when, "whole": whole}
+        snap["count"] = manifest(aws("cp", base + name + "/_MANIFEST", "-"))["count"] if "_MANIFEST" in there else None
+        out["s3"].insert(0, snap)
+        usable += whole is not False
+except Exception as e:
+    out.pop("s3", None)
+    out["s3_error"] = " ".join(str(e).split())[:200]
+print("CHECK_INGEST=" + json.dumps(out))
+'''
 
 
-# ---------- HOCON conf lookup ----------
-def lookup_hub_in_conf(hub, conf_path=CONF_PATH):
-    if not os.path.exists(conf_path):
-        return None, None
-    with open(conf_path, "r", encoding="utf-8") as f:
-        text = f.read()
-    text = re.sub(r"(?m)^\s*(#|//).*$", "", text)
-    text = re.sub(r"(?<!:)//[^\n]*", "", text)
-
-    endpoint = None
-    harvest_type = None
-
-    block_match = re.search(rf"(?ms)^\s*{re.escape(hub)}\s*(?:=|:)?\s*\{{(.*)", text)
-    if block_match:
-        depth = 1
-        start = block_match.start(1)
-        i = start
-        while i < len(text) and depth > 0:
-            if text[i] == "{": depth += 1
-            elif text[i] == "}": depth -= 1
-            i += 1
-        block = text[start:i - 1] if depth == 0 else text[start:]
-        ep_match = re.search(r"""endpoint\s*[=:]\s*["']([^"']+)["']""", block)
-        if ep_match: endpoint = ep_match.group(1)
-        type_match = re.search(r"""type\s*[=:]\s*["']?([A-Za-z._]+)["']?""", block)
-        if type_match: harvest_type = type_match.group(1).lower()
-
-    if endpoint is None:
-        ep_match = re.search(rf"""{re.escape(hub)}\.harvest\.endpoint\s*[=:]\s*["']([^"']+)["']""", text)
-        if ep_match: endpoint = ep_match.group(1)
-    if harvest_type is None:
-        type_match = re.search(rf"""{re.escape(hub)}\.harvest\.type\s*[=:]\s*["']?([A-Za-z._]+)["']?""", text)
-        if type_match: harvest_type = type_match.group(1).lower()
-    return endpoint, harvest_type
-
-
-# ---------- bash payload ----------
-def build_status_script(hub: str) -> str:
-    """Compact bash payload — sends only the targeted lines we need.
-    Designed to stay well under SSM's 24KB output limit."""
-    return f"""
-HUB="{hub}"
-LOG="{DATA_ROOT}/${{HUB}}-ingest.log"
-
-echo "===PROCESS==="
-PIDS=$(pgrep -f "ingest\\.sh ${{HUB}}|${{HUB}}-ingest\\.sh|${{HUB}}.*ingest" || true)
-if [ -z "$PIDS" ]; then
-  echo "(none)"
-else
-  for p in $PIDS; do ps -o pid=,etime=,cmd= -p $p; done
-fi
-
-echo "===LOGINFO==="
-if [ -f "$LOG" ]; then
-  echo "size=$(stat -c '%s' "$LOG")"
-  echo "mtime=$(stat -c '%y' "$LOG" | cut -d'.' -f1)"
-  echo "lines=$(wc -l < "$LOG")"
-else
-  echo "(no log file)"
-fi
-echo "ec2_now=$(date '+%H:%M:%S')"
-
-echo "===STAGE_FIRST==="
-# Output one HH:MM:SS timestamp per stage (or blank line if stage not started).
-# Timestamps are extracted in bash with grep -oE so Python just gets clean strings.
-if [ -f "$LOG" ]; then
-  grep -m1 -E "OaiMultiPageResponseBuilder|OaiRequestInfo|HarvestEntry|OaiHarvester|ApiHarvester|FileHarvester|LocalOaiHarvester|harvest started" "$LOG" 2>/dev/null | grep -oE '[0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}' | head -1
-  echo "---"
-  grep -m1 -E "MappingEntry|IngestRemap|mapping started" "$LOG" 2>/dev/null | grep -oE '[0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}' | head -1
-  echo "---"
-  grep -m1 -E "EnrichEntry|enrichment started" "$LOG" 2>/dev/null | grep -oE '[0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}' | head -1
-  echo "---"
-  grep -m1 -E "JsonlEntry|jsonl started" "$LOG" 2>/dev/null | grep -oE '[0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}' | head -1
-  echo "---"
-fi
-
-echo "===STAGE_RECENT==="
-# Last 10 lines containing any stage indicator — used to detect current stage.
-if [ -f "$LOG" ]; then
-  tail -200 "$LOG" 2>/dev/null | grep -E "{ALL_STAGE_REGEX}" | tail -10
-fi
-
-echo "===PROGRESS_LINES==="
-# Last 30 OAI request lines — used for progress + pacing parsing.
-# Check both the main Spark log and the OaiHarvestLogger file (localoai hubs).
-if [ -f "$LOG" ]; then
-  tail -300 "$LOG" 2>/dev/null | grep -E "OaiRequestInfo|Loading page" | tail -30
-fi
-OAI_LOG=$(ls -t {OAI_LOGS}/oai-harvest-{hub}-*.log 2>/dev/null | head -1)
-if [ -n "$OAI_LOG" ]; then
-  echo "===OAI_HARVEST_LOG==="
-  tail -30 "$OAI_LOG" 2>/dev/null
-fi
-
-echo "===STAGES_DONE==="
-# Only report stages whose _SUCCESS file was written in the last 48 hours
-# (today or yesterday). This prevents old runs from showing up as "complete".
-CUTOFF=$(date -d '48 hours ago' +%s)
-for stage in {' '.join(STAGES)}; do
-  STAGE_DIR="{DATA_ROOT}/${{HUB}}/${{stage}}"
-  LATEST=$(ls -1dt ${{STAGE_DIR}}/*/ 2>/dev/null | head -1 | sed 's:/$::')
-  if [ -n "$LATEST" ] && [ -f "$LATEST/_SUCCESS" ]; then
-    SUCCESS_EPOCH=$(stat -c '%Y' "$LATEST/_SUCCESS" 2>/dev/null || echo 0)
-    if [ "$SUCCESS_EPOCH" -lt "$CUTOFF" ]; then continue; fi
-    MTIME=$(stat -c '%y' "$LATEST/_SUCCESS" 2>/dev/null | cut -d'.' -f1)
-    MANIFEST=""
-    if [ -f "$LATEST/_MANIFEST" ]; then
-      MANIFEST=$(grep -i 'record count' "$LATEST/_MANIFEST" 2>/dev/null | head -1 | tr -d '\\n')
-    fi
-    echo "${{stage}}|${{MTIME}}|${{MANIFEST}}"
-  fi
-done
-""".strip()
-
-
-# ---------- parsers ----------
-def parse_sections(out: str) -> dict:
-    sections = {}
-    current = None
-    buf = []
+def fetch(hub):
+    """What the probe found on the box."""
+    args = " ".join(shlex.quote(a) for a in (hub, DATA_ROOT, I3_HOME, f"{MASTER}/{s3_prefix(hub)}"))
+    out = ssm_run(f"python3 - {args} <<'CHECK_INGEST_END'\n{PROBE}\nCHECK_INGEST_END\n",
+                  timeout_seconds=180, poll_seconds=3)
     for line in out.splitlines():
-        m = re.match(r"^===(\w+)===$", line.strip())
-        if m:
-            if current is not None:
-                sections[current] = "\n".join(buf).rstrip()
-            current = m.group(1)
-            buf = []
-        else:
-            buf.append(line)
-    if current is not None:
-        sections[current] = "\n".join(buf).rstrip()
-    return sections
+        if line.startswith("CHECK_INGEST="):
+            return json.loads(line.split("=", 1)[1])
+    raise RuntimeError(f"The box sent no result back:\n{out[-500:]}")
 
 
-def detect_current_stage(stage_recent: str) -> str | None:
-    """Walk the recent stage-indicator lines from newest to oldest;
-    first matching keyword wins."""
-    for line in reversed(stage_recent.splitlines()):
-        for stage, keywords in STAGE_KEYWORDS.items():
-            for kw in keywords:
-                if kw in line:
-                    return stage
-    return None
+# ---------- formatting ----------
+GREEN, YELLOW, RED, DIM, BOLD, RESET = (
+    "\033[32m", "\033[33m", "\033[31m", "\033[2m", "\033[1m", "\033[0m")
 
 
-def parse_first_stage_timestamps(stage_first: str) -> dict:
-    """STAGE_FIRST has 4 entries (harvest, mapping, enrichment, jsonl)
-    separated by '---'. Each entry is a bare HH:MM:SS extracted by bash
-    grep -oE, or an empty line if that stage hasn't started yet."""
-    timestamps = {}
-    chunks = stage_first.split("---")
-    ts_re = re.compile(r"^\d{2}:\d{2}:\d{2}$")
-    for stage, chunk in zip(STAGES, chunks):
-        ts = chunk.strip()
-        if ts_re.match(ts):
-            timestamps[stage] = ts
-    return timestamps
+def c(color, text):
+    return f"{color}{text}{RESET}" if sys.stdout.isatty() else text
 
 
-def extract_log_timestamp(line: str) -> str | None:
-    """Extract HH:MM:SS from a log line.
-
-    Handles both the Spark log format (HH:MM:SS at start of line) and the
-    OaiHarvestLogger ISO format (yyyy-MM-ddTHH:MM:SS).
-    """
-    # ISO datetime: 2026-06-23T13:52:30 — extract the time part after 'T'
-    m = re.search(r"\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}:\d{2})", line)
-    if m:
-        return m.group(1)
-    m = re.search(r"\b(\d{2}:\d{2}:\d{2})\b", line)
-    return m.group(1) if m else None
-
-
-def hms_to_seconds(hms: str) -> int:
-    h, m, s = (int(x) for x in hms.split(":"))
-    return h * 3600 + m * 60 + s
-
-
-def fmt_duration(seconds) -> str:
+def fmt_duration(seconds):
     if seconds is None or seconds < 0:
         return "?"
-    seconds = int(seconds)
-    h, rem = divmod(seconds, 3600)
+    d, rem = divmod(int(seconds), 86400)
+    h, rem = divmod(rem, 3600)
     m, s = divmod(rem, 60)
-    if h: return f"{h}h {m}m"
-    if m: return f"{m}m {s}s"
+    if d:
+        return f"{d}d {h}h"
+    if h:
+        return f"{h}h {m}m"
+    if m:
+        return f"{m}m"
     return f"{s}s"
 
 
-def stage_runtime_seconds(stage_first_ts, log_mtime):
-    if not stage_first_ts or not log_mtime:
-        return None
-    try:
-        log_dt = datetime.strptime(log_mtime, "%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        return None
-    try:
-        stage_t = datetime.strptime(stage_first_ts, "%H:%M:%S").time()
-    except ValueError:
-        return None
-    stage_dt = datetime.combine(log_dt.date(), stage_t)
-    delta = (log_dt - stage_dt).total_seconds()
-    if delta < 0:
-        delta += 86400
-    return int(delta)
+def fmt_time(epoch):
+    # Not %-d and %-I, which Windows doesn't have.
+    if not epoch:
+        return "unknown"
+    t = datetime.fromtimestamp(epoch)
+    return f"{t:%b} {t.day} {t.hour % 12 or 12}:{t:%M %p}"
 
 
-# ---- progress + pacing — handles multiple OAI log shapes ----
-# Shape 1: Spark log   "OaiRequestInfo(...,Some(cursor),Some(total))"
-PROGRESS_TRAILING_PAIR_RE = re.compile(r"Some\((\d+)\)\s*,\s*Some\((\d+)\)\s*\)\s*$")
-# Shape 2: older Spark "t(total):cursor"
-PROGRESS_TOKEN_RE = re.compile(r"t\((\d+)\):(\d+)")
-# Shape 3: OaiHarvestLogger file  "... | cursor=N | total=N | ..."
-OAI_LOGGER_RE = re.compile(r"cursor=(\d+).*\btotal=(\d+)")
+def fmt_day(epoch):
+    if not epoch:
+        return "unknown date"
+    t = datetime.fromtimestamp(epoch)
+    return f"{t:%b} {t.day} {t.year}"
 
 
-def parse_oai_progress_from_line(line: str):
-    """Return (current, total) from a single OAI log line.
-
-    Handles both the Spark log format (OaiRequestInfo toString) and the
-    structured OaiHarvestLogger format (cursor=N | total=N).
-    """
-    m = OAI_LOGGER_RE.search(line)
-    if m:
-        return int(m.group(1)), int(m.group(2))
-    m = PROGRESS_TRAILING_PAIR_RE.search(line)
-    if m:
-        return int(m.group(1)), int(m.group(2))
-    m = PROGRESS_TOKEN_RE.search(line)
-    if m:
-        return int(m.group(2)), int(m.group(1))
-    return None, None
+def fmt_count(n):
+    return "count unknown" if n is None else f"{n:,}"
 
 
-def parse_harvest_progress(progress_lines: str):
-    """Return (current, total) from the most recent line that has progress info."""
-    for line in reversed(progress_lines.splitlines()):
-        c, t = parse_oai_progress_from_line(line)
-        if c is not None and t is not None:
-            return c, t
-    return None, None
+# ---------- processes ----------
+JAVA_STAGE = {"HarvestEntry": "harvest", "MappingEntry": "mapping", "EnrichEntry": "enrichment",
+              "JsonlEntry": "jsonl", "IngestRemap": "remap"}
+SCRIPT_RE = re.compile(r"^(?:\S*/)?bash (?:\S*/)?([\w-]+\.sh)(?: ([a-z0-9_-]+)(?= |$))?(.*)$")
 
 
-def parse_harvest_pacing(progress_lines: str, n_points: int = 30):
-    """Compute records/sec from progression of offsets across recent lines."""
-    points = []
-    for line in progress_lines.splitlines():
-        ts = extract_log_timestamp(line)
-        c, _ = parse_oai_progress_from_line(line)
-        if ts and c is not None:
-            points.append((hms_to_seconds(ts), c))
-    if len(points) < 2:
-        return None
-    points = points[-n_points:]
-    t0, o0 = points[0]
-    t1, o1 = points[-1]
-    dt = t1 - t0
-    if dt < 0:
-        dt += 86400
-    if dt <= 0:
-        return None
-    return (o1 - o0) / dt
-
-
-def get_progress_lines(sections: dict) -> str:
-    """Return the best available OAI progress lines from parsed SSM sections.
-
-    Prefers PROGRESS_LINES (Spark log OaiRequestInfo entries). Falls back to
-    OAI_HARVEST_LOG (OaiHarvestLogger file) when PROGRESS_LINES is empty —
-    this is the common case for localoai hubs where the Spark log doesn't
-    carry cursor/total info.
-    """
-    progress = sections.get("PROGRESS_LINES", "")
-    if not progress.strip():
-        oai = sections.get("OAI_HARVEST_LOG", "")
-        if oai:
-            return oai
-    return progress
-
-
-def earliest_timestamp_in_lines(lines: str):
-    earliest = None
-    earliest_secs = None
-    for line in lines.splitlines():
-        ts = extract_log_timestamp(line)
-        if ts:
-            secs = hms_to_seconds(ts)
-            if earliest_secs is None or secs < earliest_secs:
-                earliest = ts
-                earliest_secs = secs
-    return earliest
-
-
-def parse_process_lines(proc_text: str):
-    rows = []
-    for ln in proc_text.splitlines():
-        ln = ln.strip()
-        if not ln or ln == "(none)":
+def find_process(d):
+    """What is running for this hub, matched on the exact hub name:
+    script (its command), age (seconds), args, stage, stage_age, doing.
+    None if nothing is."""
+    hub, script, stage, stage_age, doing = d["hub"], None, None, None, ""
+    for p in d["procs"]:
+        args = p["args"]
+        m = SCRIPT_RE.match(args)
+        if m and m.group(2) == hub:
+            name = m.group(1)
+            if name == "s3-sync.sh":
+                stage, stage_age = "publish", p["age"]
+            elif name == "prune-hub-data.sh":
+                doing = "deleting old runs from the box"
+            # ingest.sh's heartbeat is a copy of itself; the oldest is the run.
+            elif script is None or p["age"] > script["age"]:
+                script = {"name": name, "args": m.group(3).split(), "age": p["age"]}
             continue
-        m = re.match(r"^\s*(\d+)\s+(\S+)\s+(.*)$", ln)
-        if not m:
+        m = re.search(r"dpla\.ingestion3\.entries\.ingest\.(\w+)", args)
+        if m and m.group(1) in JAVA_STAGE and f"--name={hub}" in args.split():
+            stage, stage_age = JAVA_STAGE[m.group(1)], p["age"]
+        elif re.search(r"dpla\.ingestion3\.utils\.Emailer \S+ " + re.escape(hub) + r"( |$)", args):
+            stage, stage_age, doing = "publish", p["age"], "emailing the hub"
+        m = re.search(r"aws s3 (?:sync|cp) \S*/data/+" + re.escape(hub) + r"/(harvest|mapping|enrichment)/", args)
+        if m:
+            doing = f"uploading the {m.group(1)} to S3"
+    if script is None and stage is None:
+        return None
+    return {"script": script, "stage": stage, "stage_age": stage_age, "doing": doing,
+            "age": script["age"] if script else stage_age}
+
+
+def other_hubs(d):
+    """Other hubs with an ingest, harvest or remap running on the box."""
+    found = []
+    for p in d["procs"]:
+        m = SCRIPT_RE.match(p["args"])
+        if m and m.group(1) in ("ingest.sh", "harvest.sh", "remap.sh") and m.group(2) not in (None, d["hub"]):
+            found.append(m.group(2))
+        elif m and m.group(1) == "nara-ingest.sh" and d["hub"] != "nara":
+            found.append("nara")
+    return sorted(set(found))
+
+
+# ---------- the run ----------
+def last_run(d):
+    """The most recent run's folders, {stage: run}, for a hub with nothing
+    running: the newest folder, then back through what each was built from."""
+    newest = [(r["name"][:15], STAGES.index(s), s, r) for s in STAGES for r in d["runs"][s]]
+    if not newest:
+        return {}
+    _, i, stage, run = max(newest, key=lambda x: x[:2])
+    chain = {stage: run}
+    for prev in reversed(STAGES[:i]):
+        found = [r for r in d["runs"][prev] if r["name"] == run["input"]] if run["input"] else \
+                [r for r in d["runs"][prev] if r["end"] and r["name"][:15] <= run["name"][:15]]
+        if not found:
+            break
+        run = chain[prev] = found[-1]
+    return chain
+
+
+def snapshot(d, run):
+    """The run's JSONL folder in S3, or None."""
+    return next((s for s in d.get("s3") or [] if run and s["name"] == run["name"]), None)
+
+
+def logged_step(d):
+    """The step ingest.sh last printed: a stage, 'publish', or None. Only a log
+    written as late as the status file is about the run that status describes."""
+    log, status = d.get("log"), d.get("status")
+    if not log or (status and log["time"] < status["time"] - 120):
+        return None
+    m = re.match(r"Step ([1-5])/5", log["step"])
+    return (STAGES + ("publish",))[int(m.group(1)) - 1] if m else None
+
+
+# ---------- harvest progress ----------
+def parse_progress(line):
+    """(seconds, set, current, total) from one harvest log line, or None."""
+    t = re.search(r"(\d{2}):(\d{2}):(\d{2})", line)
+    if not t:
+        return None
+    secs = int(t.group(1)) * 3600 + int(t.group(2)) * 60 + int(t.group(3))
+    m = re.search(r"Looked up ([\d,]+) of ([\d,]+)", line)
+    if m:
+        return secs, "lookups", int(m.group(1).replace(",", "")), int(m.group(2).replace(",", ""))
+    m = re.search(r"\| set=(.*?) \| token=(.*?) \| cursor=(\S+) \| total=(\S+)", line)
+    if m:
+        name, token, cursor, total = m.groups()
+        # HathiTrust gives no cursor, but its token has it: ...:500-3594111-...
+        tok = re.search(r":(\d+)-(\d+)-", token) or None
+        if cursor == "-" and tok and tok.group(2) == total:
+            cursor = tok.group(1)
+        if cursor.isdigit() and total.isdigit():
+            return secs, "" if name == "-" else name, int(cursor), int(total)
+        # Digital Commonwealth: ...t(1485939):838750
+        tok = re.search(r"t\((\d+)\):(\d+)", token)
+        if tok:
+            return secs, "" if name == "-" else name, int(tok.group(2)), int(tok.group(1))
+    return None
+
+
+def harvest_progress(d, since):
+    """Lines describing how far the harvest is, from the logs of this run."""
+    for key in ("oai_log", "harvest_log"):
+        log = d.get(key)
+        if not log or not log["start"] or log["start"] < since - 60:
             continue
-        pid, etime, cmd = m.group(1), m.group(2), m.group(3)
-        script_match = re.search(r"/([^/\s]+\.sh)(\s+.*)?$", cmd)
-        if script_match:
-            name = script_match.group(1)
-            tail = (script_match.group(2) or "").strip()
-            script = f"{name} {tail}".strip()
-        else:
-            script = cmd
-        rows.append({"pid": pid, "etime": etime, "cmd": cmd, "script": script})
-    return rows
+        points = [p for p in map(parse_progress, log["lines"]) if p]
+        if not points or not points[-1][3]:
+            continue
+        _, name, current, total = points[-1]
+        points = [p for p in points if p[1] == name and p[2] <= current]
+        text = f"{current:,} of {total:,} ({current / total * 100:.0f}%)"
+        if name == "lookups":
+            text = f"{text} records looked up"
+        elif name:
+            text = f"{text} of set {name}. Other sets aren't counted here"
+        secs = (points[-1][0] - points[0][0]) % 86400
+        done = current - points[0][2]
+        if secs > 0 and done > 0 and current < total:
+            rate = done / secs
+            left = "" if not name else " for the lookups" if name == "lookups" else " for this set"
+            text += f"\nAbout {fmt_duration((total - current) / rate)} left{left}, at {rate * 3600:,.0f} an hour"
+        return text.split("\n")
+    return ["No progress count in this harvest's log"]
 
 
-# ---------- color ----------
-GREEN = "\033[32m"; YELLOW = "\033[33m"; RED = "\033[31m"; DIM = "\033[2m"; BOLD = "\033[1m"; RESET = "\033[0m"
-USE_COLOR = sys.stdout.isatty()
-def c(color, text): return f"{color}{text}{RESET}" if USE_COLOR else text
+# ---------- report ----------
+def row(name, state, count="", extra="", color=None):
+    text = f"  {name:<12} {state:<13} {count:>13}   {extra}".rstrip()
+    return c(color, text) if color else text
 
 
-# ---------- render ----------
-def render(hub, harvest_type, endpoint, sections):
-    lines = []
-    lines.append("")
-    lines.append(c(DIM, "=" * 70))
-    lines.append(f"  Ingest status: {c(BOLD + GREEN, hub)}   (instance {INSTANCE_ID})")
-    lines.append(c(DIM, "=" * 70))
+def finished_row(stage, run, prefix=""):
+    took = fmt_duration(run["end"] - run["start"]) if run["start"] and run["end"] >= run["start"] else "?"
+    return row(stage, prefix or "done", fmt_count(run["count"]), f"finished {fmt_time(run['end'])}, took {took}")
 
-    # CONFIG
-    lines.append("")
-    lines.append("CONFIG")
-    lines.append(f"  Type:     {harvest_type or '(unknown — not in conf)'}")
-    lines.append(f"  Endpoint: {endpoint or '(unknown — not in conf)'}")
 
-    # PROCESS
-    proc = sections.get("PROCESS", "").strip()
-    is_running = proc and proc != "(none)"
-    lines.append("")
-    lines.append("PROCESS")
-    if not is_running:
-        lines.append("  " + c(YELLOW, "(no ingest process running for this hub)"))
+def published_line(d, run):
+    """The newest snapshot in S3 other than this run's."""
+    if "s3" not in d:
+        return f"Last published: couldn't check S3 ({d.get('s3_error', 'no detail')})"
+    # One the box still holds in full but S3 doesn't is a failed upload.
+    others = [s for s in d["s3"] if s["whole"] is not False and not (run and s["name"] == run["name"])]
+    this = snapshot(d, run)
+    label = "Published before this" if this and this["whole"] else "Last published"
+    if not others:
+        return f"{label}: nothing found in S3"
+    return f"{label}: {fmt_count(others[-1]['count'])} ({fmt_day(others[-1]['start'])})"
+
+
+def report_running(d, proc):
+    since = d["now"] - proc["age"]
+    script = proc["script"] or {"name": "", "args": []}
+    mine = {}
+    for stage in STAGES:
+        runs = [r for r in d["runs"][stage] if r["start"] and r["start"] >= since - 60]
+        if runs:
+            mine[stage] = runs[-1]
+    stage, stage_age, doing = proc["stage"], proc["stage_age"], proc["doing"]
+    if stage == "remap":  # mapping, enrichment and JSONL in one process
+        done = [s for s in STAGES[1:] if s in mine and mine[s]["end"]]
+        stage = next((s for s in STAGES[1:] if s not in done), "jsonl")
+        stage_age = d["now"] - mine[stage]["start"] if stage in mine else None
+
+    order = STAGES + ("publish",)
+    args = script["args"]
+    last = {"--harvest-only": 0, "--mapping-only": 1}
+    end = next((n for flag, n in last.items() if flag in args), 4)
+    if script["name"] == "harvest.sh":
+        end = 0
+    elif script["name"] == "remap.sh":
+        end = 3
+    elif "--skip-s3-sync" in args:
+        end = 3
+    # What this run began with: anything before it came from an earlier run.
+    first = 0
+    if "--resume-from" in args and args[-1] != "--resume-from":
+        first = order.index(args[args.index("--resume-from") + 1])
+    elif script["name"] == "remap.sh" or {"--mapping-only", "--skip-harvest"} & set(args):
+        first = 1
+
+    if stage:
+        n = order.index(stage)
+        headline = f"RUNNING: {'publishing to S3' if stage == 'publish' else stage} (step {n + 1} of 5)"
+        if doing:
+            headline = f"RUNNING: {doing} (step {n + 1} of 5)"
+        if stage_age is not None:
+            headline += f", {fmt_duration(stage_age)} so far"
     else:
-        rows = parse_process_lines(proc)
-        if rows:
-            primary = rows[0]
-            lines.append(f"  Script:  {c(GREEN, primary['script'])}")
-            lines.append(f"  PID:     {primary['pid']}   (running for {primary['etime']})")
-            if len(rows) > 1:
-                lines.append(c(DIM, f"  + {len(rows) - 1} subprocess(es)"))
+        # Between two Java processes: the next step is the first without output.
+        n = next((i for i, s in enumerate(STAGES) if i >= first and not (s in mine and mine[s]["end"])), 4)
+        headline = f"RUNNING: {doing or 'between steps'}"
+    lines = [c(YELLOW, headline), f"Started {fmt_time(since)}, {fmt_duration(proc['age'])} ago"]
+    if script["name"]:
+        lines[-1] += f" ({' '.join([script['name'], d['hub']] + args)})"
+    lines.append("")
+    for i, name in enumerate(STAGES):
+        run = mine.get(name)
+        if run and run["end"]:
+            lines.append(finished_row(name, run))
+        elif stage == name:
+            before = [r for r in d["runs"][name] if r["end"] and r is not run and r["end"] >= r["start"]]
+            extra = f"last time took {fmt_duration(before[-1]['end'] - before[-1]['start'])}" if before else ""
+            lines.append(row(name, "running", "", extra, YELLOW))
+        elif i < first or (not script["name"] and i < n):
+            reused = [r for r in d["runs"][name] if r["end"]]
+            lines.append(finished_row(name, reused[-1], "earlier run") if reused else row(name, "earlier run"))
+        elif i > end:
+            lines.append(row(name, "not in this run", color=DIM))
         else:
-            for ln in proc.splitlines():
-                lines.append("  " + c(GREEN, ln.strip()))
-
-    # COMPLETED STAGES
-    lines.append("")
-    lines.append("COMPLETED STAGES (this run)")
-    done_lines = [ln for ln in sections.get("STAGES_DONE", "").splitlines() if ln.strip()]
-    if not done_lines:
-        lines.append(c(DIM, "  (none yet this run)"))
+            lines.append(row(name, "waiting", color=DIM))
+    if stage == "publish":
+        lines.append(row("S3 publish", "running", color=YELLOW))
     else:
-        for ln in done_lines:
-            parts = ln.split("|", 2)
-            if len(parts) == 3:
-                stage, mtime, manifest = parts
-                # Normalize record count to always have commas.
-                manifest = re.sub(
-                    r"(\d[\d,]*)",
-                    lambda m: f"{int(m.group(1).replace(',', '')):,}",
-                    manifest.strip(),
-                    count=1,
-                )
-                lines.append(f"  {c(GREEN, stage):<22} done {mtime}   {manifest}")
-            else:
-                lines.append(f"  {ln}")
+        lines.append(row("S3 publish", "waiting" if end == 4 else "not in this run", color=DIM))
+    if stage == "harvest":
+        lines += [""] + ["  " + t for t in harvest_progress(d, since)]
+    lines += ["", published_line(d, mine.get("jsonl"))]
+    return lines
 
-    # CURRENT STAGE
-    progress_lines = get_progress_lines(sections)
-    stage_recent = sections.get("STAGE_RECENT", "")
-    stage_first_ts = parse_first_stage_timestamps(sections.get("STAGE_FIRST", ""))
-    loginfo_lines = sections.get("LOGINFO", "").splitlines()
-    log_mtime = next((ln.split("=", 1)[1] for ln in loginfo_lines if ln.startswith("mtime=")), None)
-    ec2_now   = next((ln.split("=", 1)[1] for ln in loginfo_lines if ln.startswith("ec2_now=")), None)
 
-    lines.append("")
-    lines.append("CURRENT STAGE")
-    if not is_running:
-        lines.append(c(DIM, "  (no process running — see SUMMARY)"))
-    else:
-        current_stage = detect_current_stage(stage_recent)
-        if not current_stage:
-            lines.append(c(YELLOW, "  Could not infer current stage from log."))
+# What ingest.sh's status file says while it runs.
+UNFINISHED = ("preparing", "harvesting", "remapping", "syncing")
+
+
+def report_idle(d):
+    """Nothing is running for the hub: how did its last run end?"""
+    chain = last_run(d)
+    status = d.get("status") or {}
+    state, error, when = status.get("status"), status.get("error") or "", status.get("time") or 0
+    ends = [r["end"] or r["start"] or 0 for r in chain.values()]
+    newest_output = max(ends) if ends else 0
+    if state in ("complete", "failed") and when < newest_output - 600:
+        state = error = ""  # something that writes no status has run since
+    if not chain and not state:
+        return [c(DIM, "NO RUN FOUND: this hub has no output or status on the box"), "", published_line(d, None)]
+
+    tip = max(chain, key=STAGES.index) if chain else None
+    jsonl = chain.get("jsonl") if tip == "jsonl" and chain["jsonl"]["end"] else None
+    snap = snapshot(d, jsonl)
+    published = bool(snap and snap["whole"])
+    step = logged_step(d)
+    harvest_log = d.get("harvest_log") or {}
+    # Failures that leave no output of their own, so the folders found here
+    # belong to the run before.
+    never_started = bool(re.match(r"(Nothing to harvest|No new delivery|Couldn't pick a delivery)", error))
+    left_nothing = never_started or not chain or bool(
+        harvest_log.get("start") and harvest_log["start"] > max(r["start"] or 0 for r in chain.values()) + 60)
+    if published and state == "failed" and step != "publish" and when > (snap["time"] or 0) + 600:
+        left_nothing = True
+
+    notes, show_log = [], False
+    if state in UNFINISHED and not (published and (snap["time"] or 0) >= when):
+        what = {"harvesting": "harvest", "syncing": "S3 publish"}.get(state, step or "a step after the harvest")
+        headline = c(RED, f"STOPPED: ended during {what} without reporting why")
+        notes = [f"Last heard from {fmt_time(when)}. Nothing is running for it now."]
+        # After a new harvest, the harvest itself is this run's.
+        left_nothing = left_nothing or (newest_output < when and
+                                        (state == "harvesting" or (state == "remapping" and tip != "harvest")))
+        show_log = True
+    elif state == "failed" and (left_nothing or not published):
+        blocked = jsonl and not left_nothing and (not error or error.startswith("Uniqueness check"))
+        if blocked and "s3" not in d:
+            headline = c(RED, "BLOCKED: failed a check, so ingest.sh didn't publish it")
+        elif blocked:
+            headline = c(RED, "BLOCKED: not published")
+        if blocked:
+            why = error or "The record count dropped more than 5% from the last published run."
+            notes = [why, f"To review it: python3 helper_scripts/skip_safety_check.py {d['hub']}"]
+            if error:
+                notes[-1] = "Likely the harvest fetched the same page repeatedly. Check that before rerunning."
         else:
-            stage_start = stage_first_ts.get(current_stage)
-            stage_start_was_inferred = False
-            if not stage_start:
-                stage_start = earliest_timestamp_in_lines(progress_lines)
-                if stage_start:
-                    stage_start_was_inferred = True
+            if step is None and never_started:
+                step = "harvest"
+            if step is None and left_nothing:
+                step = "harvest" if harvest_log.get("start", 0) and chain and \
+                    harvest_log["start"] > newest_output else None
+            if step is None and not left_nothing:
+                step = next((s for s in STAGES if s not in chain or not chain[s]["end"]), "publish")
+            where = {"publish": "publishing to S3", None: "before any step produced output"}.get(step, step)
+            headline = c(RED, f"FAILED: {'at ' if step else ''}{where}")
+            notes = [error] if error and not re.match(r"Exit \d+$", error) else []
+            show_log = not never_started
+        notes.append(f"Failed {fmt_time(when)}")
+    elif published:
+        headline = c(GREEN, f"PUBLISHED: {fmt_count(jsonl['count'])} records, {fmt_time(snap['time'])}")
+        if state == "failed" and when >= (snap["time"] or 0):
+            notes = [f"A failure was reported after the upload, {fmt_time(when)}: {error or 'no reason given'}"]
+    elif jsonl and "s3" not in d:
+        headline = c(YELLOW, "FINISHED: couldn't check whether it was published")
+    elif jsonl:
+        headline = c(YELLOW, "FINISHED, NOT PUBLISHED: " + ("the copy in S3 is incomplete" if snap else
+                     "the result is on the box only"))
+        notes = ["To publish it, see \"To look at a run before publishing it\" in the README."]
+    elif chain[tip]["end"]:
+        headline = c(YELLOW, f"FINISHED: stopped after {tip}" +
+                     (", as asked" if state == "complete" else ". Nothing later has run"))
+    else:
+        headline = c(RED, f"STOPPED: {tip} started {fmt_time(chain[tip]['start'])} and didn't finish")
+        show_log = True
 
-            # Prefer EC2 current time for "running for" — more accurate than log mtime.
-            now_ref = f"2000-01-01 {ec2_now}" if ec2_now else log_mtime
-            runtime_s = stage_runtime_seconds(stage_start, now_ref)
-            lines.append(f"  Stage:     {c(YELLOW, current_stage)}")
-            if stage_start:
-                suffix = " (approx — based on recent log window)" if stage_start_was_inferred else ""
-                lines.append(f"  Started:   {stage_start}   (running for {fmt_duration(runtime_s)}){suffix}")
-            else:
-                lines.append("  Started:   (no clear stage-start marker in log)")
+    lines = [headline] + notes + [""]
+    if left_nothing and chain:
+        lines.append("The run before it:")
+    for stage in STAGES:
+        run = chain.get(stage)
+        if run and run["end"]:
+            lines.append(finished_row(stage, run))
+        elif run:
+            lines.append(row(stage, "didn't finish", "", f"started {fmt_time(run['start'])}", RED))
+        elif chain:
+            lines.append(row(stage, "no output", color=DIM))
+    if chain:
+        if "s3" not in d:
+            lines.append(row("S3 publish", "unknown", color=YELLOW))
+        elif published:
+            lines.append(row("S3 publish", "done", fmt_count(snap["count"]), f"uploaded {fmt_time(snap['time'])}"))
+        else:
+            lines.append(row("S3 publish", "incomplete" if snap else "not published", color=YELLOW))
+    lines += ["", published_line(d, jsonl)]
+    if show_log:
+        logs = [x for x in (d.get("log"), d.get("harvest_log")) if x and x["tail"] and x["time"] >= when - 600]
+        if logs:
+            log = max(logs, key=lambda x: x["time"])
+            lines += ["", f"End of {log['path']}:"] + [c(DIM, "  " + t) for t in log["tail"]]
+        else:
+            lines += ["", "No log on the box covers this run. Check #tech-alerts."]
+    return lines
 
-            if current_stage == "harvest":
-                ht = (harvest_type or "").lower()
-                if ht in ("oai", "localoai") or ht == "" or "oai" in ht:
-                    current, total = parse_harvest_progress(progress_lines)
-                    pacing_rps = parse_harvest_pacing(progress_lines)
-                    if current is not None and total:
-                        pct = (current / total) * 100
-                        lines.append(
-                            f"  Progress:  {current:,} / {total:,} records "
-                            f"({c(BOLD, f'{pct:.1f}%')})"
-                        )
-                    else:
-                        lines.append("  Progress:  (no offset/total in recent log lines)")
-                    if pacing_rps:
-                        rph = pacing_rps * 3600
-                        lines.append(f"  Pacing:    ~{pacing_rps:.1f} records/sec  (~{rph:,.0f}/hour)")
-                        if current is not None and total:
-                            remaining = total - current
-                            eta_s = remaining / pacing_rps if pacing_rps > 0 else None
-                            lines.append(f"  ETA:       ~{fmt_duration(eta_s)} remaining for this stage")
-                    else:
-                        lines.append("  Pacing:    (insufficient log data to compute)")
-                elif ht == "api":
-                    lines.append(c(DIM, "  Progress:  (API harvest — progress not derivable from log)"))
-                elif ht.startswith("file") or "nara" in ht:
-                    lines.append(c(DIM, "  Progress:  (file-based harvest — progress not meaningful)"))
-                else:
-                    lines.append(c(DIM, f"  Progress:  (harvest type '{ht}' — no progress parser)"))
-            else:
-                lines.append(c(DIM, "  Progress:  (not derivable for Spark stages from the log alone)"))
 
-    # SUMMARY
-    lines.append("")
-    lines.append("SUMMARY: " + derive_summary(is_running, sections, harvest_type))
-    lines.append("")
+def report(d):
+    proc = find_process(d)
+    lines = report_running(d, proc) if proc else report_idle(d)
+    lines[0] = f"{c(BOLD, d['hub'])}  {lines[0]}"
+    batch, others = d.get("batch") or [], other_hubs(d)
+    if not proc and d["hub"] in batch:
+        now = [batch.index(h) for h in others if h in batch]
+        if now and batch.index(d["hub"]) > max(now):
+            lines.insert(1, f"Waiting its turn in the monthly batch, now on {batch[max(now)]}. "
+                            "What follows is its last run.")
+    if others:
+        lines += ["", f"Also running on the box: {', '.join(others)}"]
+    if d["hub"] in OWN_MONITOR:
+        lines += ["", f"{d['hub']} has its own pipeline. For its other steps: python3 {OWN_MONITOR[d['hub']]}"]
+    lines.append(c(DIM, f"Times are {datetime.now().astimezone().tzname()}."))
     return "\n".join(lines)
 
 
-def derive_summary(is_running, sections, harvest_type):
-    done_count = len([ln for ln in sections.get("STAGES_DONE", "").splitlines() if ln.strip()])
-    progress_lines = get_progress_lines(sections)
-    stage_recent = sections.get("STAGE_RECENT", "")
-
-    if is_running:
-        stage = detect_current_stage(stage_recent)
-        if stage == "harvest":
-            ht = (harvest_type or "").lower()
-            if ht in ("oai", "localoai") or "oai" in ht or ht == "":
-                current, total = parse_harvest_progress(progress_lines)
-                pacing = parse_harvest_pacing(progress_lines)
-                if current and total and pacing:
-                    pct = (current / total) * 100
-                    eta = fmt_duration((total - current) / pacing)
-                    return c(YELLOW, f"running — harvest at {pct:.1f}%, ETA ~{eta}")
-            return c(YELLOW, f"running — currently in {stage}")
-        if stage:
-            return c(YELLOW, f"running — currently in {stage}")
-        return c(YELLOW, "running — stage unclear")
-
-    if done_count == len(STAGES):
-        return c(GREEN, "complete — all stages DONE")
-    return c(RED, f"process is gone, only {done_count}/{len(STAGES)} stages complete in last 48h — likely failed")
-
-
-# ---------- main ----------
 def main():
     parser = argparse.ArgumentParser(description="Check on a DPLA hub ingest.")
     parser.add_argument("hub", nargs="?", help="Hub name (e.g. p2p). Prompts if omitted.")
-    args = parser.parse_args()
-
-    hub = args.hub
+    hub = parser.parse_args().hub
     if not hub:
         try:
-            hub = input("Hub: ").strip().lower()
+            hub = input("Hub: ")
         except EOFError:
             sys.exit("No hub provided.")
+    hub = hub.strip().lower()
     if not HUB_RE.match(hub):
         sys.exit(f"Invalid hub name: {hub!r}")
-
-    endpoint, harvest_type = lookup_hub_in_conf(hub)
-    script = build_status_script(hub)
-
+    if not INSTANCE_ID:
+        sys.exit("INGEST_INSTANCE_ID isn't set. Run helper_scripts/onboarding.py first.")
     try:
-        out = ssm_run(script)
+        data = fetch(hub)
     except RuntimeError as e:
-        sys.exit(f"\n[ERROR] {e}\n")
-    sections = parse_sections(out)
-    print(render(hub, harvest_type, endpoint, sections))
+        if "InvalidInstanceId" in str(e):
+            sys.exit(f"The ingest box ({INSTANCE_ID}) isn't answering. It may be stopped, "
+                     "in which case nothing is running on it.")
+        sys.exit(f"Couldn't check the box: {e}")
+    print(f"\n{report(data)}\n")
 
 
 if __name__ == "__main__":

@@ -246,7 +246,18 @@ Only send the email with `send-ingest-email.sh`, as above, once it prints `All f
 python3 helper_scripts/check_ingest.py <hub>
 ```
 
-Shows process status, completed stages with record counts, current stage, disk usage, and recent log lines.
+The first line is the answer:
+
+| It says | Meaning |
+|---|---|
+| `RUNNING` | Which step it's on and for how long |
+| `PUBLISHED` | The JSONL is in S3 |
+| `BLOCKED` | It finished, but a check failed, so it wasn't published. See "When the Safety Check Blocks an Ingest" |
+| `FINISHED` | The steps it was asked to run are done, but it isn't confirmed as published: publishing was skipped (a harvest-only or `hold back` run), the copy in S3 is incomplete, or S3 couldn't be checked. The rest of the line says which |
+| `FAILED` | Which step failed, with the reason or the end of the log |
+| `STOPPED` | It ended without reporting why, for example the box restarted |
+
+Below that is each step with its record count and how long it took, and the last published count to compare with. During a harvest it also shows how far along it is, when the harvester logs that. It works during a monthly batch too.
 
 ---
 

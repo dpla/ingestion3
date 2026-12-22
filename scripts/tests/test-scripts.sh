@@ -1606,6 +1606,9 @@ main() {
     if [[ -f "$TEST_DIR/test-launch-ingest-delivery.py" ]]; then
         run_test "3_launch_ingest.py tests" "python3 '$TEST_DIR/test-launch-ingest-delivery.py'"
     fi
+    if [[ -f "$TEST_DIR/test-check-ingest.py" ]]; then
+        run_test "check_ingest.py tests" "python3 '$TEST_DIR/test-check-ingest.py'"
+    fi
     if [[ -f "$TEST_DIR/test-pipeline-preflights.py" ]]; then
         run_test "preflight, indexer, post-indexer and monthly batch checks" "python3 '$TEST_DIR/test-pipeline-preflights.py'"
     fi
