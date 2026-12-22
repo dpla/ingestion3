@@ -1,4 +1,4 @@
-"""Shared i3.conf helpers, importable under a plain name.
+"""Shared i3.conf and SSM helpers, importable under a plain name.
 
 The helpers live in 2_preflight.py. Python can't import a module whose name
 starts with a digit, so the other pipeline scripts import them from here:
@@ -15,6 +15,7 @@ _preflight = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_preflight)
 
 CONF_PATH = _preflight.CONF_PATH
+INSTANCE_ID = _preflight.INSTANCE_ID
 MONTH_NAMES = _preflight.MONTH_NAMES
 PIPELINE_PROCS_CMD = _preflight.PIPELINE_PROCS_CMD
 S3_PREFIX_ALIASES = _preflight.S3_PREFIX_ALIASES
@@ -23,3 +24,4 @@ SPECIAL_CASE_NOTES = _preflight.SPECIAL_CASE_NOTES
 hub_note = _preflight.hub_note
 list_scheduled_hubs = _preflight.list_scheduled_hubs
 lookup_hub_in_conf = _preflight.lookup_hub_in_conf
+ssm_run = _preflight.ssm_run
