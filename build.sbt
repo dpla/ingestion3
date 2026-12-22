@@ -81,6 +81,9 @@ libraryDependencies ++= Seq(
 
 resolvers += "SparkPackages" at "https://repos.spark-packages.org/"
 
+// Tests read and write non-ASCII text, so don't depend on the machine's locale.
+Test / javaOptions += "-Dfile.encoding=UTF-8"
+
 // Required JVM options for Java 9+ module system (Spark compatibility)
 // Memory settings for the forked JVM (SBT_OPTS only affects sbt itself, not forked processes;
 // to change IngestRemap/NaraMergeUtil heap, change -Xmx here, not in the shell script)
