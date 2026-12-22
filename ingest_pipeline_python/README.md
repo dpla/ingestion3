@@ -253,7 +253,7 @@ The first line is the answer:
 | `RUNNING` | Which step it's on and for how long |
 | `PUBLISHED` | The JSONL is in S3 |
 | `BLOCKED` | It finished, but a check failed, so it wasn't published. See "When the Safety Check Blocks an Ingest" |
-| `FINISHED` | It stopped without publishing, for example a harvest-only or `hold back` run |
+| `FINISHED` | The steps it was asked to run are done, but it isn't confirmed as published: publishing was skipped (a harvest-only or `hold back` run), the copy in S3 is incomplete, or S3 couldn't be checked. The rest of the line says which |
 | `FAILED` | Which step failed, with the reason or the end of the log |
 | `STOPPED` | It ended without reporting why, for example the box restarted |
 

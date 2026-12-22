@@ -321,6 +321,31 @@ class CheckIngestTest(unittest.TestCase):
         self.status("complete", DAY)
         self.assertIn("PUBLISHED", self.report())
 
+    def test_failure_after_publishing_isnt_hidden_by_a_takedown(self):
+        jsonl = self.full_run(DAY)
+        self.publish(jsonl, DAY)
+        self.status("failed", 2 * HOUR, "Exit 1")
+        self.write(self.s3 / "nypl" / "jsonl" / jsonl.name / "part-0.gz", "shorter now", HOUR)
+        out = self.report()
+        self.assertIn("FAILED", out)
+        self.assertIn("The run before it:", out)
+
+    def test_failure_just_after_publishing_is_mentioned(self):
+        self.publish(self.full_run(HOUR), HOUR)
+        self.status("failed", HOUR - 5 * MIN, "Exit 1")
+        out = self.report()
+        self.assertIn("PUBLISHED", out)
+        self.assertIn("A failure was reported after the upload", out)
+
+    def test_last_published_skips_incomplete_uploads(self):
+        self.publish(self.full_run(40 * DAY, 900), 40 * DAY)
+        for days in (4, 3, 2, 1):
+            self.publish(self.full_run(days * DAY), days * DAY, only=("_MANIFEST", "_SUCCESS"))
+        self.status("failed", DAY, "Exit 1")
+        out = self.report()
+        self.assertIn("Last published: 900", out)
+        self.assertIn("incomplete", self.line(out, "S3 publish"))
+
     def test_s3_unreadable_is_unknown_not_unpublished(self):
         self.full_run(HOUR)
         self.status("complete", HOUR)

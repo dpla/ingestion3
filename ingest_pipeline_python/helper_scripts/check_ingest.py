@@ -167,14 +167,22 @@ def aws(*args):
 try:
     base = s3 + "/jsonl/"
     names = sorted(m.group(1) for m in re.finditer(r"PRE (\d{8}_\d{6}-[^/\s]+)/", aws("ls", base)))
-    out["s3"] = []
-    for name in names[-3:]:
+    out["s3"], usable = [], 0
+    newest_here = out["runs"]["jsonl"][-1]["name"] if out["runs"]["jsonl"] else ""
+    # Newest first, past any incomplete uploads, until there are two usable
+    # snapshots (this run's and the one before) and this run's has been reached.
+    for name in reversed(names):
+        if usable >= 2 and name < newest_here:
+            break
         there, when = {}, None
         for line in aws("ls", base + name + "/").splitlines():
             m = re.match(r"(\S+ \S+)\s+(\d+) (.+)", line)
             if m:
                 there[m.group(3)] = int(m.group(2))
-                when = max(when or 0, epoch(m.group(1), "%Y-%m-%d %H:%M:%S") or 0)
+                # When it was published. A later takedown rewrites the part
+                # files but not _SUCCESS.
+                if m.group(3) == "_SUCCESS":
+                    when = epoch(m.group(1), "%Y-%m-%d %H:%M:%S")
         # Every file of the box's copy is there. Sizes can differ: a takedown
         # edits the copy in S3. None when the box has no copy to compare.
         local, whole = os.path.join(data, hub, "jsonl", name), None
@@ -183,7 +191,8 @@ try:
                         for f in os.listdir(local) if f.startswith("part-") or f in ("_SUCCESS", "_MANIFEST"))
         snap = {"name": name, "start": epoch(name[:15], "%Y%m%d_%H%M%S"), "time": when, "whole": whole}
         snap["count"] = manifest(aws("cp", base + name + "/_MANIFEST", "-"))["count"] if "_MANIFEST" in there else None
-        out["s3"].append(snap)
+        out["s3"].insert(0, snap)
+        usable += whole is not False
 except Exception as e:
     out.pop("s3", None)
     out["s3_error"] = " ".join(str(e).split())[:200]
@@ -397,7 +406,8 @@ def published_line(d, run):
         return f"Last published: couldn't check S3 ({d.get('s3_error', 'no detail')})"
     # One the box still holds in full but S3 doesn't is a failed upload.
     others = [s for s in d["s3"] if s["whole"] is not False and not (run and s["name"] == run["name"])]
-    label = "Published before this" if snapshot(d, run) else "Last published"
+    this = snapshot(d, run)
+    label = "Published before this" if this and this["whole"] else "Last published"
     if not others:
         return f"{label}: nothing found in S3"
     return f"{label}: {fmt_count(others[-1]['count'])} ({fmt_day(others[-1]['start'])})"
@@ -539,9 +549,8 @@ def report_idle(d):
         notes.append(f"Failed {fmt_time(when)}")
     elif published:
         headline = c(GREEN, f"PUBLISHED: {fmt_count(jsonl['count'])} records, {fmt_time(snap['time'])}")
-        if state == "failed":
-            notes = [f"ingest.sh reported a failure after the upload: {error or 'no reason given'}"] \
-                if step == "publish" and when >= (snap["time"] or 0) else []
+        if state == "failed" and when >= (snap["time"] or 0):
+            notes = [f"A failure was reported after the upload, {fmt_time(when)}: {error or 'no reason given'}"]
     elif jsonl and "s3" not in d:
         headline = c(YELLOW, "FINISHED: couldn't check whether it was published")
     elif jsonl:
