@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Download all dplava GitHub repos as zip archives to /tmp/virginias-input/ on EC2.
+"""Download the latest dplava GitHub repos as zips to /tmp/virginias-input/ on EC2.
 
-VaFileHarvester expects ZIP files directly in the endpoint directory.
-GitHub provides archive zips at:
+VaFileHarvester reads ZIP files directly in the endpoint directory. GitHub
+provides them at:
   https://github.com/dplava/{repo}/archive/refs/heads/{branch}.zip
 
-After downloading, updates i3.conf locally so the endpoint points at the
-EC2 local path. You still need to git commit + push i3.conf and update the
-box's conf before running the ingest: 2_preflight.py --hub virginias does it
-(git fetch + reset --hard; never git pull on the box).
+Every run replaces the folder with each repo's current version, so
+virginias.harvest.endpoint in i3.conf always stays /tmp/virginias-input. This
+script doesn't edit i3.conf; it says so if the box's copy points elsewhere.
+
+If any download fails or isn't a zip, the folder is removed and the script
+exits 1, so an ingest can't run on part of the collections. It also warns about
+dplava repos that aren't in REPOS below.
 
 Usage:
     python3 special_cases/virginias/virginias_download.py
@@ -20,6 +23,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.request
 
 
 def _load_dotenv():
@@ -51,6 +55,7 @@ AWS_PROFILE: str | None = (
     or ("dpla" if _env_file_exists else None)
 )
 REGION      = "us-east-1"
+BOX_CONF    = "/home/ec2-user/ingestion3-conf/i3.conf"
 
 REPOS = [
     ("uva",      "master"),
@@ -66,8 +71,11 @@ REPOS = [
     ("hsc",      "main"),
 ]
 
+# dplava repos that hold code, not metadata
+NOT_METADATA = {"transformation-scripts", "divas-api"}
 
-def ssm_run(shell_cmd: str, poll_seconds: int = 600) -> tuple[str, str]:
+
+def ssm_run(shell_cmd: str, poll_seconds: int = 600) -> tuple[str, str, str]:
     encoded = base64.b64encode(shell_cmd.encode()).decode("ascii")
     wrapped = f"sudo -u ec2-user bash -lc 'echo {encoded} | base64 -d | bash -l'"
     params  = json.dumps({"commands": [wrapped]})
@@ -91,6 +99,7 @@ def ssm_run(shell_cmd: str, poll_seconds: int = 600) -> tuple[str, str]:
     cmd_id = r.stdout.strip()
     print(f"  SSM cmd: {cmd_id}")
 
+    status = "Pending"
     elapsed = 0
     interval = 10
     while elapsed < poll_seconds:
@@ -126,74 +135,85 @@ def ssm_run(shell_cmd: str, poll_seconds: int = 600) -> tuple[str, str]:
         capture_output=True, text=True,
     ).stdout.strip()
 
-    return out, err
+    return status, out, err
 
 
-def download_zips():
-    curl_cmds = " && ".join(
-        f"curl -L -o {DEST}/{repo}.zip https://github.com/dplava/{repo}/archive/refs/heads/{branch}.zip"
-        f" && echo 'OK: {repo}'"
-        for repo, branch in REPOS
-    )
-    shell_cmd = f"rm -rf {DEST} && mkdir -p {DEST} && {curl_cmds} && echo DONE && ls -lh {DEST}/"
+def new_repos() -> list[str]:
+    """dplava repos that are neither downloaded nor known to be code."""
+    req = urllib.request.Request("https://api.github.com/orgs/dplava/repos?per_page=100",
+                                 headers={"User-Agent": "dpla-ingestion3"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        names = {repo["name"] for repo in json.load(r)}
+    return sorted(names - {repo for repo, _ in REPOS} - NOT_METADATA)
 
+
+def warn_about_new_repos():
+    try:
+        extra = new_repos()
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"  Couldn't check GitHub for new dplava repos: {e}")
+        return
+    if extra:
+        print(f"  ⚠ dplava repos this script doesn't download: {', '.join(extra)}")
+        print("    If one holds metadata, add it to REPOS in this script and run it again.")
+
+
+def download_command() -> str:
+    """Shell that replaces DEST with a fresh zip of every repo, or removes DEST
+    and exits 1 if any of them can't be downloaded or isn't a complete zip."""
+    lines = [
+        f"fail() {{ echo \"FAILED: $1\"; rm -rf {DEST}; exit 1; }}",
+        f"rm -rf {DEST} && mkdir -p {DEST} || fail 'could not create {DEST}'",
+    ]
+    for repo, branch in REPOS:
+        url = f"https://github.com/dplava/{repo}/archive/refs/heads/{branch}.zip"
+        lines.append(
+            f"curl -fsSL --retry 3 -o {DEST}/{repo}.zip {url} "
+            f"|| fail '{repo}: download failed ({url})'\n"
+            f"python3 -m zipfile -l {DEST}/{repo}.zip >/dev/null 2>&1 "
+            f"|| fail '{repo}: not a complete zip'\n"
+            f"echo 'OK: {repo}'"
+        )
+    lines += [
+        f"ls -lh {DEST}/",
+        f"echo \"ENDPOINT=$(sed -n 's/^virginias\\.harvest\\.endpoint *= *\"\\([^\"]*\\)\".*/\\1/p' {BOX_CONF})\"",
+        "echo DONE",
+    ]
+    return "\n".join(lines)
+
+
+def download_zips() -> str:
+    """Download the zips; return the endpoint in the box's i3.conf ("" if unset)."""
     print(f"\nDownloading {len(REPOS)} dplava repo zips to EC2:{DEST} ...")
-    out, err = ssm_run(shell_cmd, poll_seconds=600)
+    status, out, err = ssm_run(download_command(), poll_seconds=600)
     if out:
         print(out)
     if err:
         print(f"stderr: {err}")
-
-
-def resolve_conf_path():
-    """Same precedence as 2_preflight.py: I3_CONF, then INGESTION3_CONF_REPO, then the sibling repo."""
-    if os.environ.get("I3_CONF"):
-        return os.path.expanduser(os.environ["I3_CONF"])
-    conf_repo = os.environ.get("INGESTION3_CONF_REPO") or _env.get("INGESTION3_CONF_REPO")
-    if conf_repo:
-        return os.path.join(os.path.expanduser(conf_repo), "i3.conf")
-    return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                         "..", "..", "..", "..", "ingestion3-conf", "i3.conf"))
-
-
-def update_i3conf():
-    conf_path = resolve_conf_path()
-    if not os.path.exists(conf_path):
-        print(f"  Could not find i3.conf at {conf_path} — update manually:")
-        print(f'  virginias.harvest.endpoint = "{DEST}"')
-        return None
-
-    with open(conf_path) as f:
-        content = f.read()
-
-    new_content = re.sub(
-        r'^(virginias\.harvest\.endpoint\s*=\s*).*$',
-        rf'\g<1>"{DEST}"',
-        content,
-        flags=re.MULTILINE,
-    )
-
-    if new_content == content:
-        print(f"  virginias.harvest.endpoint not found in {conf_path} — update manually.")
-        return None
-
-    with open(conf_path, "w") as f:
-        f.write(new_content)
-    print(f'  {conf_path} updated: virginias.harvest.endpoint = "{DEST}"')
-    return conf_path
+    if status != "Success" or "DONE" not in out.splitlines():
+        sys.exit(f"\nDownload didn't finish (SSM status: {status}). Don't launch the ingest; "
+                 "fix the problem above and run this again.")
+    m = re.search(r"^ENDPOINT=(.*)$", out, re.M)
+    return m.group(1).strip() if m else ""
 
 
 def main():
-    download_zips()
+    warn_about_new_repos()
+    endpoint = download_zips()
 
-    print("\nUpdating i3.conf locally ...")
-    conf_path = update_i3conf() or resolve_conf_path()
+    if endpoint.rstrip("/") == DEST:
+        print("\nAll repos downloaded. i3.conf already points at them, so it needs no edit.")
+        pull = ""
+    else:
+        print(f"\n⚠ All repos downloaded, but the box's i3.conf has "
+              f"virginias.harvest.endpoint = \"{endpoint}\".")
+        print(f"  Set it to \"{DEST}\" in ingestion3-conf, then commit and push it.")
+        pull = "   (say yes to pulling the box's repos)"
 
     print(f"""
 Next steps:
-  1. git commit + push {conf_path}
-  2. python3 2_preflight.py --hub virginias   (offers to pull the box's repos)
-  3. python3 3_launch_ingest.py virginias
+  1. python3 2_preflight.py --hub virginias{pull}
+  2. python3 3_launch_ingest.py virginias
 """)
 
 

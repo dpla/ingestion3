@@ -4,7 +4,9 @@
 
 ## Summary
 
-Digital Virginias publishes metadata in multiple GitHub repos. Use `harvest-va.sh` to clone repos and create ZIP files. Then update i3.conf and run the standard harvest + pipeline.
+For a normal run on EC2, use `./venv/bin/python ingest_pipeline_python/special_cases/virginias/virginias_download.py`, then preflight and launch `virginias` as usual; no i3.conf edit is needed.
+
+The steps below are for running it on your own machine. Digital Virginias publishes metadata in multiple GitHub repos. Use `harvest-va.sh` to clone repos and create ZIP files. Then update i3.conf and run the standard harvest + pipeline.
 
 ## Key script
 
