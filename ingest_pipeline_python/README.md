@@ -437,7 +437,7 @@ Digital Virginias publishes its metadata across the `dplava` GitHub repos.
 python3 special_cases/virginias/virginias_download.py
 ```
 
-Downloads the repos to EC2 and updates `virginias.harvest.endpoint` in your local `i3.conf`. Commit and push the conf, then run steps 2–3 for `virginias`; preflight offers to pull the box's repos if they're behind.
+Downloads the latest version of each repo to `/tmp/virginias-input` on EC2, then run steps 2–3 for `virginias`. No `i3.conf` edit is needed: the folder is the same every time. The script stops if any repo fails to download, and warns if `dplava` has a repo it doesn't know about.
 
 ---
 

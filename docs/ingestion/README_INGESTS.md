@@ -126,15 +126,13 @@ If you answer no or close the terminal, send later with `launch_cw.py --send`, o
 
 See [scripts/SCRIPTS.md](../../scripts/SCRIPTS.md) for `community-webs-export.sh` and `community-webs-ingest.sh` options.
 ### Digital Virginias
-Digital Virginias uses [multiple Github repositories](https://github.com/dplava) to publish their metadata. We need to clone these repos in order to harvest their metadata. This is a handy invocation to clone all the repositories for a Github account. 
+Digital Virginias uses [multiple Github repositories](https://github.com/dplava) to publish their metadata. From the repo root, download the latest version of each one to the ingest EC2:
 
 ```shell
-> cd ./data/virginias/originalRecords/20230425/
-> curl -s https://[GITHUB_USER]:@api.github.com/orgs/dplava/repos\?per_page\=200 | jq ".[].ssh_url" | xargs -n 1 git clone
-> zip -r -X ./dva-20230426.zip .
+./venv/bin/python ingest_pipeline_python/special_cases/virginias/virginias_download.py
 ```
 
-Then execute the harvest after updating the `virginas.harvest.endpoint` value in `i3.conf`
+Then run preflight and launch `virginias` as usual. No `i3.conf` edit is needed: `virginias.harvest.endpoint` stays at `/tmp/virginias-input`.
 
 ### Primo hubs (Getty, Mississippi)
 The Ex Libris Primo Search API caps how deep one query can page — 2,999 records
