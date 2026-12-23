@@ -372,7 +372,7 @@ Stages run in order with a confirmation prompt between each:
 
 1. **Download** — syncs from `s3://dpla-hub-si` to EC2
 2. **Preprocess** — runs `fix-si.sh` to normalize raw files *(checkpoint)*
-3. **Harvest** — runs `harvest.sh smithsonian` *(checkpoint)*
+3. **Harvest** — runs `harvest.sh smithsonian` on the folder just prepared, and compares the count with Smithsonian's own *(checkpoint)*
 4. **Mapping** — runs `ingest.sh smithsonian --mapping-only` *(checkpoint)*
 5. **Pipeline** — runs `ingest.sh smithsonian --resume-from enrichment`
 
@@ -381,6 +381,8 @@ python3 special_cases/smithsonian/launch_smithsonian.py --auto              # sk
 python3 special_cases/smithsonian/launch_smithsonian.py --date 2026-04-03   # specific delivery date
 python3 special_cases/smithsonian/launch_smithsonian.py --start-at mapping  # resume from a stage
 ```
+
+`i3.conf` doesn't need a new date for each delivery: the launcher ignores the one in `smithsonian.harvest.endpoint`. Only a harvest run by hand with `harvest.sh smithsonian` still reads it.
 
 Monitor with:
 

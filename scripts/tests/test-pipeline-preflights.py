@@ -12,6 +12,7 @@ import http.server
 import importlib.util
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -39,6 +40,7 @@ def load(name, path):
 pf = load("preflight", PKG / "2_preflight.py")
 idx = load("launch_indexer", PKG / "4_launch_indexer.py")
 post = load("post_indexer", PKG / "5_post_indexer.py")
+si = load("launch_smithsonian", PKG / "special_cases" / "smithsonian" / "launch_smithsonian.py")
 batch = load("run_monthly_batch", PKG / "helper_scripts" / "run_monthly_batch.py")
 
 
@@ -213,6 +215,110 @@ class S3DeliveryCheckTest(unittest.TestCase):
     def test_needs_a_hub(self):
         with quiet():
             self.assertFalse(pf._check_s3_endpoint("s3://dpla-hub-fl/", None))
+
+
+class SmithsonianDeliveryTest(unittest.TestCase):
+    """The harvest must read the delivery the launcher prepared, not i3.conf's date."""
+
+    CONF = ('smithsonian.harvest.type = "file"\n'
+            'smithsonian.harvest.endpoint = "/old/2026-08-03/"\n'
+            'ohio.harvest.endpoint = "s3://dpla-hub-ohio/"\n')
+    LOADCOUNT = ("SIL_DPLA total records = 15,860\n\nrecord totals:\n"
+                 "edanmdm total records = 7,616,026\nead total records = 420,670\n")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "scripts").mkdir()
+        (self.root / "i3.conf").write_text(self.CONF)
+        (self.root / "scripts" / "common.sh").write_text(f'I3_CONF="{self.root}/i3.conf"\n')
+        self.folder = self.root / "originalRecords" / "2026-12-03"
+        self.folder.mkdir(parents=True)
+        self.bg = []
+
+        def run(cmd, **_):
+            r = subprocess.run(["bash"], input=cmd, capture_output=True, text=True,
+                               env={"PATH": "/usr/bin:/bin", "TMPDIR": str(self.root)})
+            if r.returncode:
+                raise RuntimeError(r.stderr)
+            return r.stdout
+
+        for name, value in (("INGEST_DIR", str(self.root)), ("DATA_ROOT", str(self.root)),
+                            ("ssm_run", run), ("ssm_bg", self.bg.append),
+                            ("slack_notify", lambda m: None),
+                            ("poll_until_done", self.poll)):
+            p = mock.patch.object(si, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def poll(self, check_fn, log_fn, **_):
+        self.first_check = check_fn()
+        return "done:/x"
+
+    def harvest(self):
+        with quiet(), contextlib.redirect_stderr(io.StringIO()):
+            si.run_harvest("2026-12-03")
+
+    def add_harvest(self, endpoint):
+        d = self.root / "harvest" / "20261220_000000-smithsonian-OriginalRecord.avro"
+        d.mkdir(parents=True)
+        (d / "_SUCCESS").touch()
+        (d / "_MANIFEST").write_text(f"Provider: smithsonian\nEndpoint: {endpoint}\n")
+        os.utime(self.folder, (1, 1))
+
+    def test_harvest_reads_the_prepared_folder(self):
+        (self.folder / "SIL_DPLA.xml.gz").touch()
+        self.harvest()
+        conf = re.match(r"I3_CONF=(\S+/i3\.conf) bash \S+/harvest\.sh smithsonian ", self.bg[0]).group(1)
+        self.assertEqual(Path(conf).read_text(),
+                         self.CONF.replace("/old/2026-08-03/", f"{self.folder}/"))
+        self.assertEqual((self.root / "i3.conf").read_text(), self.CONF)
+
+    def test_stops_when_the_folder_has_no_files(self):
+        with self.assertRaises(SystemExit):
+            self.harvest()
+        self.assertEqual(self.bg, [])
+
+    def test_stops_when_the_conf_has_no_endpoint(self):
+        (self.folder / "SIL_DPLA.xml.gz").touch()
+        (self.root / "i3.conf").write_text("")
+        with self.assertRaises(SystemExit):
+            self.harvest()
+        self.assertEqual(self.bg, [])
+
+    def test_finished_harvest_of_this_delivery_is_skipped(self):
+        (self.folder / "SIL_DPLA.xml.gz").touch()
+        self.add_harvest(f"{self.folder}/")
+        self.harvest()
+        self.assertEqual(self.bg, [])
+
+    def test_newer_harvest_of_another_delivery_is_not_skipped(self):
+        (self.folder / "SIL_DPLA.xml.gz").touch()
+        self.add_harvest("/old/2026-08-03/")
+        self.harvest()
+        self.assertEqual(len(self.bg), 1)
+        # Nor taken for the new harvest while waiting for it.
+        self.assertFalse((self.first_check or "").startswith("done:"))
+
+    def test_count_is_compared_with_the_delivery(self):
+        self.assertTrue(si.compare_with_delivery("Record count: 8036696", self.LOADCOUNT).startswith("✓"))
+        wrong = si.compare_with_delivery("Record count: 7963577", self.LOADCOUNT)
+        self.assertTrue(wrong.startswith("⚠"))
+        self.assertIn("-73,119", wrong)
+        self.assertIn("Couldn't compare", si.compare_with_delivery("Record count: 1", ""))
+
+    def test_preflight_checks_the_bucket_not_the_conf_folder(self):
+        with mock.patch.object(pf, "lookup_hub_in_conf", return_value=("/old/2026-08-03/", "file")), \
+             mock.patch.object(pf.os.path, "exists", return_value=True), \
+             mock.patch.object(pf, "check_instance_state") as box, \
+             mock.patch.object(pf, "_check_s3_endpoint", return_value=True) as s3, \
+             mock.patch.object(sys, "argv", ["pf", "--hub", "smithsonian", "--endpoint-only"]), \
+             quiet(), self.assertRaises(SystemExit) as e:
+            pf.main()
+        self.assertEqual(e.exception.code, 0)
+        s3.assert_called_once_with("s3://dpla-hub-si/", "smithsonian")
+        box.assert_not_called()
 
 
 class PrimoEndpointTest(unittest.TestCase):
