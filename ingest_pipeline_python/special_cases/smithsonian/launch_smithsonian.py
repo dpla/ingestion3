@@ -8,7 +8,9 @@ review checkpoints after preprocessing, harvest, mapping, and pipeline.
 Stages:
     1  download    aws s3 sync from dpla-hub-si
     2  preprocess  fix-si.sh                             → CHECKPOINT (if not --auto)
-    3  harvest     harvest.sh smithsonian                → CHECKPOINT (if not --auto)
+    3  harvest     harvest.sh smithsonian, reading the folder prepared for this
+                   delivery (i3.conf's dated path is ignored)
+                                                         → CHECKPOINT (if not --auto)
     4  mapping     ingest.sh smithsonian --mapping-only  → CHECKPOINT (if not --auto)
     5  pipeline    ingest.sh smithsonian --resume-from enrichment
 
@@ -300,29 +302,67 @@ def preprocess_checkpoint(date):
     info()
     info("Things to verify before continuing:")
     info("  • File counts match what you expect for this delivery")
-    info("  • smithsonian.harvest.endpoint in i3.conf points to this date")
-    info("    (grep '^smithsonian.harvest.endpoint' ~/ingestion3-conf/i3.conf)")
 
 
 # ── Stage 3: Harvest ──────────────────────────────────────────────────────────
+def prepare_harvest_conf(date):
+    """Write a copy of the box's i3.conf that points at this delivery's folder and
+    return its path. i3.conf itself isn't changed, so its dated path can be old."""
+    dest = f"{DATA_ROOT}/originalRecords/{date}"
+    out = ssm_run(
+        f'source {INGEST_DIR}/scripts/common.sh\n'
+        f'set -e\n'
+        f'if [ -z "$(find "{dest}" -maxdepth 1 -name "*.xml.gz" -type f 2>/dev/null | head -1)" ]; then\n'
+        f'  echo "NO_FILES"; exit 0\n'
+        f'fi\n'
+        f'DIR=$(mktemp -d "${{TMPDIR:-/tmp}}/i3-smithsonian.XXXXXX")\n'
+        f"sed -E 's|^([[:space:]]*smithsonian[.]harvest[.]endpoint[[:space:]]*=).*|\\1 \"{dest}/\"|' "
+        f'"$I3_CONF" > "$DIR/i3.conf"\n'
+        f"if ! grep -qE '^[[:space:]]*smithsonian[.]harvest[.]endpoint = \"{dest}/\"$' \"$DIR/i3.conf\"; then\n"
+        f'  rm -rf "$DIR"; echo "NO_ENDPOINT"; exit 0\n'
+        f'fi\n'
+        f'echo "CONF=$DIR/i3.conf"',
+        timeout_seconds=60,
+    )
+    m = re.search(r"^CONF=(/\S+)$", out, re.M)
+    if m:
+        return m.group(1)
+    if "NO_FILES" in out:
+        err(f"No .xml.gz files in {dest}. Re-run without --start-at to download and prepare them.")
+    elif "NO_ENDPOINT" in out:
+        err("smithsonian.harvest.endpoint isn't set in the box's i3.conf.")
+    else:
+        err(f"Couldn't prepare the harvest config. Output: {out!r}")
+    sys.exit(1)
+
+
 def run_harvest(date):
     banner("Stage 3/5 — Harvest  (harvest.sh smithsonian)")
 
     orig = f"{DATA_ROOT}/originalRecords/{date}"
+    # The manifest names the folder the harvest read, so a harvest of another
+    # delivery never counts as this one.
+    done = ('[ -n "$LATEST" ] && [ -f "$LATEST/_SUCCESS" ] && [ "$LATEST" -nt "$ORIG" ] '
+            '&& grep -qE "^Endpoint: *$ORIG/?$" "$LATEST/_MANIFEST" 2>/dev/null')
     check = ssm_run(
         f'ORIG="{orig}"\n'
         f'LATEST=$(ls -1dt {DATA_ROOT}/harvest/*/ 2>/dev/null | head -1 | sed "s:/$::")\n'
-        f'[ -n "$LATEST" ] && [ -f "$LATEST/_SUCCESS" ] && [ "$LATEST" -nt "$ORIG" ] && echo "done:$LATEST" || echo pending'
+        f'{done} && echo "done:$LATEST" || echo pending'
     ).strip()
     if check.startswith("done:"):
         info(f"Harvest already complete (_SUCCESS found): {check[5:]}. Skipping.")
         return
 
+    conf = prepare_harvest_conf(date)
     info(f"Launching harvest.sh smithsonian in background …")
+    info(f"Reading: {orig}/")
     info(f"Log: {HARVEST_LOG}")
     info(f"Polling every {POLL_INTERVAL_S}s. Typically 3–4 hours.\n")
 
-    ssm_bg(f"bash {INGEST_DIR}/scripts/harvest.sh smithsonian > {HARVEST_LOG} 2>&1")
+    ssm_bg(
+        f"I3_CONF={conf} bash {INGEST_DIR}/scripts/harvest.sh smithsonian > {HARVEST_LOG} 2>&1; "
+        f"rm -rf {os.path.dirname(conf)}"
+    )
     slack_notify(f":rocket: *Smithsonian harvest launched* — delivery `{date}`\nLog: `{HARVEST_LOG}`")
 
     def check_fn():
@@ -330,7 +370,7 @@ def run_harvest(date):
             f'ORIG="{orig}"\n'
             f'LATEST=$(ls -1dt {DATA_ROOT}/harvest/*/ 2>/dev/null | head -1 | sed "s:/$::")\n'
             f'RUNNING=$(pgrep -af "harvest.sh smithsonian" || true)\n'
-            f'if [ -n "$LATEST" ] && [ -f "$LATEST/_SUCCESS" ] && [ "$LATEST" -nt "$ORIG" ]; then echo "done:$LATEST"\n'
+            f'if {done}; then echo "done:$LATEST"\n'
             f'elif [ -z "$RUNNING" ] && [ -n "$LATEST" ]; then echo "failed:$LATEST"\n'
             f'else echo "running"; fi',
             timeout_seconds=90,
@@ -340,13 +380,32 @@ def run_harvest(date):
     result = poll_until_done(check_fn, lambda: ssm_run(f'tail -2 {HARVEST_LOG} 2>/dev/null || true', timeout_seconds=90))
     if result.startswith("failed:"):
         slack_notify(f":x: *Smithsonian harvest FAILED* — `{result[7:]}`\nCheck `{HARVEST_LOG}`")
-        err(f"Harvest exited without _SUCCESS at: {result[7:]}")
+        err(f"Harvest ended without a finished harvest of {date}. Newest: {result[7:]}")
         err(f"Check {HARVEST_LOG}. Re-run with --start-at harvest to retry.")
         sys.exit(1)
     slack_notify(f":white_check_mark: *Smithsonian harvest complete* — `{result[5:]}`")
 
 
-def harvest_checkpoint():
+def expected_records(loadcount_text):
+    """Total records in a delivery, from Smithsonian's loadcount file, or None."""
+    totals = re.findall(r"^(?:edanmdm|ead) total records = ([\d,]+)\s*$", loadcount_text, re.M)
+    return sum(int(t.replace(",", "")) for t in totals) if len(totals) == 2 else None
+
+
+def compare_with_delivery(harvest_summary, loadcount_text):
+    """One line comparing the harvested count with what Smithsonian says it sent."""
+    expected = expected_records(loadcount_text)
+    m = re.search(r"record count:\s*([\d,]+)", harvest_summary, re.I)
+    if expected is None or not m:
+        return "Couldn't compare with the delivery's own count (loadcount file or record count missing)."
+    harvested = int(m.group(1).replace(",", ""))
+    line = f"Smithsonian sent {expected:,} records; harvested {harvested:,}"
+    if harvested == expected:
+        return f"✓ {line}."
+    return f"⚠ {line} ({harvested - expected:+,}). Check this before continuing."
+
+
+def harvest_checkpoint(date):
     out = ssm_run(
         f'LATEST=$(ls -1dt {DATA_ROOT}/harvest/*/ 2>/dev/null | head -1 | sed "s:/$::")\n'
         f'echo "path=$LATEST"\n'
@@ -354,19 +413,21 @@ def harvest_checkpoint():
         f'[ -f "$LATEST/_MANIFEST" ] && grep -i "record count" "$LATEST/_MANIFEST" | head -1 || true\n'
         f'echo "mtime=$(stat -c \'%y\' "$LATEST" 2>/dev/null | cut -d\'.\' -f1)"'
     ).strip()
+    loadcount = ssm_run(f'cat "{DATA_ROOT}/originalRecords/{date}"/loadcount_*.txt 2>/dev/null || true')
     log = ssm_run(f'tail -{LOG_TAIL_LINES} {HARVEST_LOG} 2>/dev/null || echo "(no log)"')
 
     info()
     info("Harvest summary:")
     for line in out.splitlines():
         info(f"  {line}")
+    info(f"  {compare_with_delivery(out, loadcount)}")
     info()
     info(f"Log tail (last {LOG_TAIL_LINES} lines of {HARVEST_LOG}):")
     for line in log.strip().splitlines():
         info(f"  {line}")
     info()
     info("Things to verify before continuing:")
-    info("  • Record count is in the millions (Smithsonian typically ~7–8M)")
+    info("  • Harvested count matches what Smithsonian sent (above)")
     info("  • _SUCCESS is present (success=yes above)")
     info("  • No ERROR / exception lines in the log tail above")
 
@@ -538,12 +599,12 @@ def main():
     if start_idx <= STAGE_ORDER.index("preprocess"):
         run_preprocess(date)
         preprocess_checkpoint(date)
-        if not checkpoint_prompt("after preprocessing — verify file counts and conf endpoint", auto=args.auto):
+        if not checkpoint_prompt("after preprocessing — verify file counts", auto=args.auto):
             sys.exit(0)
 
     if start_idx <= STAGE_ORDER.index("harvest"):
         run_harvest(date)
-        harvest_checkpoint()
+        harvest_checkpoint(date)
         if not checkpoint_prompt("after harvest — verify record count and log", auto=args.auto):
             sys.exit(0)
 

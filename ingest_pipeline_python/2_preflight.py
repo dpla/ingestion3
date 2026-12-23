@@ -970,6 +970,15 @@ fi
     return False
 
 
+# Hubs whose own launcher downloads and prepares the newest delivery in this
+# bucket. Their i3.conf endpoint is a dated folder on the box that the launcher
+# ignores, so preflight checks the bucket instead.
+LAUNCHER_DELIVERY_BUCKETS = {
+    "smithsonian": "s3://dpla-hub-si/",
+    "si": "s3://dpla-hub-si/",
+}
+
+
 def _resolver():
     """helper_scripts/resolve_file_delivery.py, the harvest's own delivery picker."""
     helpers = os.path.join(os.path.dirname(os.path.abspath(__file__)), "helper_scripts")
@@ -1023,10 +1032,19 @@ def _check_s3_endpoint(s3_path, hub):
         delivery, date = res.get("DELIVERY", ""), res.get("DELIVERY_DATE", "")
         ok(f"The harvest will read {delivery} ({date or 'date unknown'}).")
         if res.get("CURRENT_MONTH") == "no":
-            warn("That delivery is from an earlier month and hasn't been published yet. "
-                 "It's harvested, with a Slack warning. Check with the hub if you expected a new one.")
+            if hub in LAUNCHER_DELIVERY_BUCKETS:
+                warn("That delivery is from an earlier month. Check with the hub if you expected a new one.")
+            else:
+                warn("That delivery is from an earlier month and hasn't been published yet. "
+                     "It's harvested, with a Slack warning. Check with the hub if you expected a new one.")
         return True
     if result == "published":
+        if hub in LAUNCHER_DELIVERY_BUCKETS:
+            bad(f"No new delivery: the newest, {res.get('DELIVERY')}, is older than the published "
+                f"snapshot {res.get('LAST_SNAPSHOT')}, so it's probably already published.")
+            info("The hub's launcher doesn't check this. Ask the hub for a new export, or launch "
+                 "anyway if you mean to re-ingest it.")
+            return False
         bad(f"No new delivery: the newest, {res.get('DELIVERY')}, is already in the published "
             f"snapshot {res.get('LAST_SNAPSHOT')}. The ingest would stop before harvesting.")
         info("Ask the hub for a new export, or harvest a specific delivery with "
@@ -1352,13 +1370,14 @@ def main():
     if hub and not _defer_conf_lookup:
         looked_up_endpoint, harvest_type = lookup_hub_in_conf(hub)
         if looked_up_endpoint:
-            endpoint = looked_up_endpoint
+            endpoint = LAUNCHER_DELIVERY_BUCKETS.get(hub, looked_up_endpoint)
             # Auto-detect API vs OAI unless user forced it with --api.
             # Anything that's not in OAI_TYPES and not file-based gets API treatment.
             if not is_api and harvest_type and harvest_type not in OAI_TYPES and harvest_type != "file":
                 is_api = True
             label = "Delivery path" if harvest_type == "file" else "Endpoint"
-            print(f"{label}: {endpoint}  (from conf, type={harvest_type or 'unknown'})")
+            source = "from conf" if endpoint == looked_up_endpoint else "newest delivery here"
+            print(f"{label}: {endpoint}  ({source}, type={harvest_type or 'unknown'})")
         else:
             print(f"Endpoint: (not found in {CONF_PATH} for hub '{hub}')")
     elif _defer_conf_lookup:
@@ -1419,11 +1438,12 @@ def main():
                 ) from exc
             looked_up_endpoint, harvest_type = lookup_hub_in_conf(hub)
             if looked_up_endpoint:
-                endpoint = looked_up_endpoint
+                endpoint = LAUNCHER_DELIVERY_BUCKETS.get(hub, looked_up_endpoint)
                 if not is_api and harvest_type and harvest_type not in OAI_TYPES and harvest_type != "file":
                     is_api = True
                 label = "Delivery path" if harvest_type == "file" else "Endpoint"
-                print(f"{label}: {endpoint}  (from EC2 conf, type={harvest_type or 'unknown'})")
+                source = "from EC2 conf" if endpoint == looked_up_endpoint else "newest delivery here"
+                print(f"{label}: {endpoint}  ({source}, type={harvest_type or 'unknown'})")
             elif run_endpoint_check:
                 if harvest_type == "api" and is_primo_hub(hub):
                     primo = True
