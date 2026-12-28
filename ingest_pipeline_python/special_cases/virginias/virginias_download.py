@@ -17,6 +17,7 @@ Usage:
     python3 special_cases/virginias/virginias_download.py
 """
 import base64
+import http.client
 import json
 import os
 import re
@@ -150,7 +151,7 @@ def new_repos() -> list[str]:
 def warn_about_new_repos():
     try:
         extra = new_repos()
-    except (OSError, ValueError, KeyError, TypeError) as e:
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as e:
         print(f"  Couldn't check GitHub for new dplava repos: {e}")
         return
     if extra:
@@ -170,13 +171,16 @@ def download_command() -> str:
         lines.append(
             f"curl -fsSL --retry 3 -o {DEST}/{repo}.zip {url} "
             f"|| fail '{repo}: download failed ({url})'\n"
-            f"python3 -m zipfile -l {DEST}/{repo}.zip >/dev/null 2>&1 "
+            # testzip reads every file in the zip and names the first bad one
+            f"python3 -c 'import sys, zipfile; sys.exit(zipfile.ZipFile(sys.argv[1]).testzip())' "
+            f"{DEST}/{repo}.zip >/dev/null 2>&1 "
             f"|| fail '{repo}: not a complete zip'\n"
             f"echo 'OK: {repo}'"
         )
     lines += [
         f"ls -lh {DEST}/",
-        f"echo \"ENDPOINT=$(sed -n 's/^virginias\\.harvest\\.endpoint *= *\"\\([^\"]*\\)\".*/\\1/p' {BOX_CONF})\"",
+        # The last assignment wins in HOCON
+        f"echo \"ENDPOINT=$(sed -n 's/^[[:space:]]*virginias\\.harvest\\.endpoint *= *\"\\([^\"]*\\)\".*/\\1/p' {BOX_CONF} | tail -1)\"",
         "echo DONE",
     ]
     return "\n".join(lines)
@@ -194,7 +198,7 @@ def download_zips() -> str:
         sys.exit(f"\nDownload didn't finish (SSM status: {status}). Don't launch the ingest; "
                  "fix the problem above and run this again.")
     m = re.search(r"^ENDPOINT=(.*)$", out, re.M)
-    return m.group(1).strip() if m else ""
+    return m.group(1) if m else ""
 
 
 def main():

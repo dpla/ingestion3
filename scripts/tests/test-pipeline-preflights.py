@@ -8,6 +8,7 @@ Run: python3 scripts/tests/test-pipeline-preflights.py
 """
 
 import contextlib
+import http.client
 import http.server
 import importlib.util
 import io
@@ -384,13 +385,33 @@ class VirginiasDownloadTest(unittest.TestCase):
             self.main()
         self.assertFalse(self.dest.exists())
 
+    def test_zip_with_a_damaged_file_inside_stops(self):
+        # The zip's file list is intact, so only reading the contents finds this.
+        with zipfile.ZipFile(self.root / "good.zip", "w") as z:
+            z.writestr("a.xml", "<a>original</a>")
+        data = (self.root / "good.zip").read_bytes()
+        (self.root / "good.zip").write_bytes(data.replace(b"original", b"damaged!"))
+        with self.assertRaises(SystemExit):
+            self.main()
+        self.assertFalse(self.dest.exists())
+
+    def test_endpoint_is_the_one_the_harvest_would_use(self):
+        good = f'virginias.harvest.endpoint = "{self.dest}"\n'
+        for conf, ok in ((f"  {good}", True), (f'virginias.harvest.endpoint = "/old"\n{good}', True),
+                         (f'{good}  virginias.harvest.endpoint = "/old"\n', False),
+                         (f'virginias.harvest.endpoint = "{self.dest} "\n', False)):
+            with self.subTest(conf=conf):
+                self.conf.write_text(conf)
+                self.assertEqual("needs no edit" in self.main(), ok)
+
     def test_new_repo_is_flagged(self):
         with mock.patch.object(va, "new_repos", return_value=["odu"]):
             self.assertIn("doesn't download: odu", self.main())
 
     def test_failed_repo_check_does_not_block(self):
-        with mock.patch.object(va, "new_repos", side_effect=OSError("offline")):
-            self.assertIn("needs no edit", self.main())
+        for error in (OSError("offline"), http.client.IncompleteRead(b"")):
+            with mock.patch.object(va, "new_repos", side_effect=error):
+                self.assertIn("needs no edit", self.main())
 
 
 class PrimoEndpointTest(unittest.TestCase):
