@@ -8,6 +8,7 @@ Run: python3 scripts/tests/test-pipeline-preflights.py
 """
 
 import contextlib
+import http.client
 import http.server
 import importlib.util
 import io
@@ -20,6 +21,7 @@ import tempfile
 import threading
 import types
 import unittest
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
@@ -41,6 +43,7 @@ pf = load("preflight", PKG / "2_preflight.py")
 idx = load("launch_indexer", PKG / "4_launch_indexer.py")
 post = load("post_indexer", PKG / "5_post_indexer.py")
 si = load("launch_smithsonian", PKG / "special_cases" / "smithsonian" / "launch_smithsonian.py")
+va = load("virginias_download", PKG / "special_cases" / "virginias" / "virginias_download.py")
 batch = load("run_monthly_batch", PKG / "helper_scripts" / "run_monthly_batch.py")
 
 
@@ -319,6 +322,96 @@ class SmithsonianDeliveryTest(unittest.TestCase):
         self.assertEqual(e.exception.code, 0)
         s3.assert_called_once_with("s3://dpla-hub-si/", "smithsonian")
         box.assert_not_called()
+
+
+class VirginiasDownloadTest(unittest.TestCase):
+    """Runs the real download shell with a stub curl."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.dest = self.root / "input"
+        self.conf = self.root / "i3.conf"
+        self.conf.write_text(f'virginias.harvest.endpoint = "{self.dest}"\n')
+        with zipfile.ZipFile(self.root / "good.zip", "w") as z:
+            z.writestr("a.xml", "<a/>")
+        self.curl(f'cp {self.root}/good.zip "$out"')
+        for name, value in (("DEST", str(self.dest)), ("BOX_CONF", str(self.conf)),
+                            ("ssm_run", self.run_shell), ("new_repos", lambda: [])):
+            p = mock.patch.object(va, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def curl(self, body):
+        f = self.root / "curl"
+        f.write_text('#!/bin/bash\nwhile [ $# -gt 1 ]; do [ "$1" = -o ] && out="$2"; shift; done\n'
+                     f'url="$1"\n{body}\n')
+        f.chmod(0o755)
+
+    def run_shell(self, cmd, **_):
+        r = subprocess.run(["bash"], input=cmd, capture_output=True, text=True,
+                           env={"PATH": f"{self.root}:{os.path.dirname(sys.executable)}:/usr/bin:/bin"})
+        return ("Failed" if r.returncode else "Success"), r.stdout, r.stderr
+
+    def main(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            va.main()
+        return out.getvalue()
+
+    def test_no_conf_edit_when_the_path_is_right(self):
+        out = self.main()
+        self.assertIn("needs no edit", out)
+        self.assertNotIn("commit", out)
+        self.assertEqual(len(list(self.dest.glob("*.zip"))), len(va.REPOS))
+
+    def test_says_so_when_the_box_points_elsewhere(self):
+        self.conf.write_text('virginias.harvest.endpoint = "/old"\n')
+        out = self.main()
+        self.assertIn('virginias.harvest.endpoint = "/old"', out)
+        self.assertIn("commit and push", out)
+
+    def test_failed_download_stops_and_leaves_nothing_to_harvest(self):
+        self.curl(f'case "$url" in */wvu/*) exit 22;; esac; cp {self.root}/good.zip "$out"')
+        with self.assertRaises(SystemExit) as e:
+            self.main()
+        self.assertIn("Don't launch", str(e.exception))
+        self.assertFalse(self.dest.exists())
+
+    def test_error_page_saved_as_a_zip_stops(self):
+        self.curl('echo "<html>Not Found</html>" > "$out"')
+        with self.assertRaises(SystemExit):
+            self.main()
+        self.assertFalse(self.dest.exists())
+
+    def test_zip_with_a_damaged_file_inside_stops(self):
+        # The zip's file list is intact, so only reading the contents finds this.
+        with zipfile.ZipFile(self.root / "good.zip", "w") as z:
+            z.writestr("a.xml", "<a>original</a>")
+        data = (self.root / "good.zip").read_bytes()
+        (self.root / "good.zip").write_bytes(data.replace(b"original", b"damaged!"))
+        with self.assertRaises(SystemExit):
+            self.main()
+        self.assertFalse(self.dest.exists())
+
+    def test_endpoint_is_the_one_the_harvest_would_use(self):
+        good = f'virginias.harvest.endpoint = "{self.dest}"\n'
+        for conf, ok in ((f"  {good}", True), (f'virginias.harvest.endpoint = "/old"\n{good}', True),
+                         (f'{good}  virginias.harvest.endpoint = "/old"\n', False),
+                         (f'virginias.harvest.endpoint = "{self.dest} "\n', False)):
+            with self.subTest(conf=conf):
+                self.conf.write_text(conf)
+                self.assertEqual("needs no edit" in self.main(), ok)
+
+    def test_new_repo_is_flagged(self):
+        with mock.patch.object(va, "new_repos", return_value=["odu"]):
+            self.assertIn("doesn't download: odu", self.main())
+
+    def test_failed_repo_check_does_not_block(self):
+        for error in (OSError("offline"), http.client.IncompleteRead(b"")):
+            with mock.patch.object(va, "new_repos", side_effect=error):
+                self.assertIn("needs no edit", self.main())
 
 
 class PrimoEndpointTest(unittest.TestCase):
