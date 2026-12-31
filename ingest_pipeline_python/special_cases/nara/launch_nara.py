@@ -286,7 +286,7 @@ def preflight_check(month):
 
 # Each run adds ~130 GB of output to the box, so keep only the most recent complete
 # run: in harvest/ and each of mapping/enrichment/jsonl, the newest dir with a
-# _SUCCESS file stays. Older complete runs are deleted only once they're in S3;
+# _SUCCESS file stays. Older complete runs are deleted only once every file is in S3;
 # incomplete dirs are deleted outright, as are failed merges (a __tmp_* dir left
 # beside a harvest with no _LOGS/_SUMMARY.txt).
 PRUNE_SCRIPT = r"""
@@ -308,6 +308,10 @@ for t in "$N"/harvest/*-nara-OriginalRecord.avro__tmp_*; do
   [ -f "${t%%__tmp_*}/_LOGS/_SUMMARY.txt" ] || del "${t%%__tmp_*}"
   del "$t"
 done
+in_s3() {  # every file of $1 is in S3 under nara/$2, at the same size
+  todo=$(aws s3 sync "$1" "s3://dpla-master-dataset/nara/$2" --dryrun --size-only 2>/dev/null) || return 1
+  ! printf '%s\n' "$todo" | grep -q 'upload:'
+}
 prune() {  # $1 = local dir, $2 = S3 subdir; keeps the newest complete dir and $KEEP_BASE
   [ -d "$1" ] || return 0
   keep=$(for d in $(ls -1 "$1" | sort); do ! gone "$1/$d" && [ -f "$1/$d/_SUCCESS" ] && echo "$d"; done | tail -1)
@@ -315,9 +319,9 @@ prune() {  # $1 = local dir, $2 = S3 subdir; keeps the newest complete dir and $
   echo "KEEP (most recent): $1/$keep"
   for name in $(ls -1 "$1"); do
     [ "$name" = "$keep" ] || [ "$1/$name" = "${KEEP_BASE:-}" ] || gone "$1/$name" && continue
-    if [ ! -f "$1/$name/_SUCCESS" ] || aws s3 ls "s3://dpla-master-dataset/nara/$2/$name/_SUCCESS" >/dev/null 2>&1; then
+    if [ ! -f "$1/$name/_SUCCESS" ] || in_s3 "$1/$name" "$2/$name"; then
       del "$1/$name"
-    else echo "KEEP (not in S3): $1/$name"; fi
+    else echo "KEEP (not fully in S3): $1/$name"; fi
   done
 }
 prune "$N/harvest" harvest
@@ -330,7 +334,7 @@ def prune_old_outputs(keep_base=None):
     step("1b", "Prune old NARA outputs on EC2")
     prefix = f"KEEP_BASE={shlex.quote(keep_base.rstrip('/'))}\n" if keep_base else ""
     # Dry run first so the operator sees exactly what will go before anything is deleted
-    preview = ssm_run(prefix + "DRY=1\n" + PRUNE_SCRIPT, timeout_seconds=120).strip()
+    preview = ssm_run(prefix + "DRY=1\n" + PRUNE_SCRIPT, timeout_seconds=300).strip()
     print(preview)
     if "SKIP: nara-ingest.sh is running" in preview:
         sys.exit("\n  [BAD] A NARA ingest is already running on EC2 — not launching another.\n"

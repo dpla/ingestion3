@@ -44,6 +44,7 @@ idx = load("launch_indexer", PKG / "4_launch_indexer.py")
 post = load("post_indexer", PKG / "5_post_indexer.py")
 si = load("launch_smithsonian", PKG / "special_cases" / "smithsonian" / "launch_smithsonian.py")
 va = load("virginias_download", PKG / "special_cases" / "virginias" / "virginias_download.py")
+box = load("cleanup_box", PKG / "helper_scripts" / "cleanup_box.py")
 batch = load("run_monthly_batch", PKG / "helper_scripts" / "run_monthly_batch.py")
 
 
@@ -83,6 +84,7 @@ class PipelineProcsPatternTest(unittest.TestCase):
             "bash scripts/remap.sh nara",
             "bash /home/ec2-user/ingestion3/scripts/s3-sync.sh njde jsonl/x",
             "bash /home/ec2-user/monthly-batch-AbC123.sh",
+            "bash scripts/cleanup-box.sh auto --keep 2",
             "java -Xmx8g -cp /x/ingestion3-assembly.jar dpla.ingestion3.entries.ingest.HarvestEntry --name=bpl",
             "java -cp a.jar dpla.ingestion3.utils.NaraMergeUtil a b c",
         ):
@@ -111,6 +113,107 @@ class PipelineProcsPatternTest(unittest.TestCase):
             "pgrep -u ec2-user -af something",
         ):
             self.assertFalse(self.matches(cmd), cmd)
+
+
+# ---------- helper_scripts/cleanup_box.py ----------
+
+class CleanupBoxTest(unittest.TestCase):
+    LIST = ("2097152\trun\tohio\tnewest-here,in-s3,published\tDec 4 10:00\t/home/ec2-user/data/ohio/jsonl/r1\n"
+            "1048576\tother\t-\t-\tDec 1 2025\t/home/ec2-user/data/fixing\n")
+    PLAN = "WOULD DELETE\t1048576\t/home/ec2-user/data/ohio/harvest/r0\tin S3\n"
+
+    def run_main(self, argv, answers, box_out):
+        """Returns (printed text, args of the background delete or None)."""
+        out, deletes = io.StringIO(), []
+
+        def background(*args, **kwargs):
+            deletes.append(args + (("only", kwargs["only"]) if "only" in kwargs else ()))
+            return 0, "DELETED\t1\t/x\tin S3\n"
+        with mock.patch.object(box, "run_box", side_effect=lambda *a: (0, box_out.get(a[0], ""))), \
+                mock.patch.object(box, "run_box_in_background", background), \
+                mock.patch.object(box, "disk", return_value="1G free"), \
+                mock.patch("builtins.input", side_effect=answers), contextlib.redirect_stdout(out):
+            box.main(argv)
+        return out.getvalue(), (deletes or [None])[0]
+
+    def test_picks(self):
+        self.assertEqual(box.parse_picks("1, 3-5 3", 6), [1, 3, 4, 5])
+        for bad in ("0", "7", "5-3", "x", "-1", "2-9"):
+            with self.assertRaises(ValueError, msg=bad):
+                box.parse_picks(bad, 6)
+
+    def test_manual_deletes_only_the_picked_paths(self):
+        out, deleted = self.run_main(["--manual"], ["9", "2", "delete"], {"list": self.LIST})
+        self.assertEqual(deleted, ("delete", "/home/ec2-user/data/fixing"))
+        self.assertIn("isn't on the list", out)
+        self.assertIn("may be the only copy", out)
+        self.assertNotIn("doesn't unpublish", out)
+
+    def test_manual_says_deleting_a_published_run_does_not_unpublish_it(self):
+        out, _ = self.run_main(["--manual", "--hub", "ohio"], ["1", ""], {"list": self.LIST})
+        self.assertIn("doesn't unpublish", out)
+        self.assertNotIn("may be the only copy", out)
+
+    def test_nothing_is_deleted_without_typing_delete(self):
+        for argv, answers in ((["--manual"], [""]), (["--manual"], ["1", "y"]), (["--auto"], ["yes"])):
+            _, deleted = self.run_main(argv, answers, {"list": self.LIST, "auto": self.PLAN})
+            self.assertIsNone(deleted, (argv, answers))
+
+    def test_auto_shows_the_plan_and_passes_keep(self):
+        out, deleted = self.run_main(["--auto", "--keep", "1"], ["delete"], {"list": self.LIST, "auto": self.PLAN})
+        self.assertIn("1.0 GB  ohio/harvest/r0  (in S3)", out)
+        self.assertEqual(deleted, ("auto", "--keep", 1, "only", ["/home/ec2-user/data/ohio/harvest/r0"]))
+
+    def background(self, script, **kwargs):
+        """run_box_in_background against a real shell and a stand-in box script."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(f"{d}/scripts")
+            os.makedirs(f"{d}/bin")
+            Path(d, "scripts/cleanup-box.sh").write_text(script)
+            Path(d, "bin/setsid").write_text('#!/bin/sh\nexec "$@"\n')  # not on macOS
+            os.chmod(f"{d}/bin/setsid", 0o755)
+            env = dict(os.environ, PATH=f"{d}/bin:{os.environ['PATH']}")
+            if kwargs.pop("no_logs", False):
+                Path(d, "logs").write_text("")  # a file, so logs/ can't be made
+
+            def shell(cmd, timeout_seconds=0):
+                return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, env=env).stdout
+            with mock.patch.object(box, "REPO_PATH", d), mock.patch.object(box, "ssm_run", shell), quiet():
+                try:
+                    return box.run_box_in_background("auto", poll_seconds=0.2, **kwargs)
+                finally:
+                    self.ran = os.path.exists(f"{d}/ran")
+
+    def test_background_delete_passes_the_confirmed_list_and_exit_code(self):
+        rc, out = self.background('printf "[%s]\\n" "$@"; sleep 0.5; exit 3\n', only=["/a/r1", "/a/r2"])
+        self.assertEqual((rc, out), (3, "[auto]\n[--only]\n[/a/r1\n/a/r2]\n"))
+
+    def test_background_delete_that_dies_is_reported_as_unknown(self):
+        with self.assertRaisesRegex(RuntimeError, "without reporting a result"):
+            self.background("kill -9 $PPID\n")
+
+    def test_background_delete_does_not_start_if_it_cannot_log(self):
+        with self.assertRaisesRegex(RuntimeError, "Nothing was deleted"):
+            self.background("touch ran\n", no_logs=True)
+        self.assertFalse(self.ran)
+
+    def test_mode_is_required_and_flags_must_match_it(self):
+        for argv in ([], ["--auto", "--manual"], ["--auto", "--hub", "x"], ["--manual", "--keep", "1"], ["--auto", "--keep", "0"]):
+            with self.assertRaises(SystemExit, msg=argv), contextlib.redirect_stderr(io.StringIO()):
+                box.main(argv)
+
+    def test_run_box_round_trip_through_a_real_shell(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(f"{d}/scripts")
+            Path(d, "scripts/cleanup-box.sh").write_text('printf "%s\\n" "$@"; seq 1 9000; exit 3\n')
+
+            def shell(cmd, timeout_seconds=0):
+                return "login banner\n" + subprocess.run(["bash", "-c", cmd], capture_output=True, text=True).stdout
+            with mock.patch.object(box, "REPO_PATH", d), mock.patch.object(box, "ssm_run", shell):
+                rc, out = box.run_box("list", "a b'$x")
+        self.assertEqual(rc, 3)
+        self.assertEqual(out.splitlines()[:2], ["list", "a b'$x"])
+        self.assertEqual(out.splitlines()[-1], "9000")
 
 
 # ---------- 2_preflight.py ----------

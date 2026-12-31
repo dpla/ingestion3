@@ -119,7 +119,7 @@ def s3_prefix(hub):
 PIPELINE_PROCS_CMD = (
     "pgrep -u ec2-user -af '"
     "^(/usr/bin/|/bin/)?bash [^ ]*scripts/(harvest/)?"
-    "(ingest|harvest|remap|mapping|enrich|jsonl|discover|batch-ingest|auto-ingest|s3-sync|prune-hub-data|"
+    "(ingest|harvest|remap|mapping|enrich|jsonl|discover|batch-ingest|auto-ingest|s3-sync|prune-hub-data|cleanup-box|"
     "nara-ingest|community-webs-ingest|community-webs-export|fix-si|harvest-va)\\.sh( |$)"
     "|^(/usr/bin/|/bin/)?bash [^ ]*monthly-batch-[A-Za-z0-9]+\\.sh"
     "|java .*dpla\\.ingestion3\\.(entries|utils)\\.'; "
@@ -544,7 +544,7 @@ fi
     if "VERDICT: CAUTION" in out:
         warn("Disk is getting tight — proceed, but keep an eye on it.")
         return True
-    bad("Not enough disk — clean up /home/ec2-user/data/ before ingesting.")
+    bad("Not enough disk — run helper_scripts/cleanup_box.py --auto before ingesting.")
     return False
 
 # Hubs that need a non-standard workflow THIS CYCLE. When prechecks runs against
