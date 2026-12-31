@@ -214,6 +214,8 @@ class CheckIngestTest(unittest.TestCase):
         # A later attempt that never finished isn't the one to measure against.
         self.run_dir("harvest", 9 * DAY)
         self.write(self.i3 / "logs" / f"oai-harvest-nypl-{self.stamp(9 * DAY - 5)}.log", bhl(7), 9 * DAY)
+        for days in range(2, 9):  # more unfinished attempts than the report keeps
+            self.run_dir("harvest", days * DAY)
         self.run_dir("harvest", HOUR)
         out = self.harvesting("oai-harvest", [bhl(100)])
         self.assertIn("100 pages fetched", out)
@@ -252,6 +254,16 @@ class CheckIngestTest(unittest.TestCase):
         self.assertIn("ohio  RUNNING: mapping", out)
         self.assertIn("nara  RUNNING: for its progress, python3 special_cases/nara/check_nara.py", out)
         self.assertNotIn("getty", out)
+
+    def test_tennessee_delta_script_on_its_own_is_running(self):
+        self.ps((MIN, f"bash {SCRIPTS}/harvest/tn-delta-ingest.sh"))
+        out = self.current()
+        self.assertIn("tn  RUNNING: between steps", out)
+        self.assertIn("(tn-delta-ingest.sh)", out)
+
+    def test_nara_named_during_its_own_steps_isnt_reported_idle(self):
+        self.ps((MIN, f"bash {SCRIPTS}/harvest/nara-ingest.sh --month=202612"))
+        self.assertIn("nara  RUNNING: for its progress", self.report("nara"))
 
     def test_no_hub_and_nothing_running_reports_the_last_attempt(self):
         self.run_dir("harvest", 2 * DAY, 2 * DAY - HOUR, hub="ohio")

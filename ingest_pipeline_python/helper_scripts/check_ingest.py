@@ -137,7 +137,10 @@ for stage in STAGES:
                "end": os.path.getmtime(success) if os.path.exists(success) else None}
         run.update(manifest(read(os.path.join(d, "_MANIFEST"))))
         runs.append(run)
-    out["runs"][stage] = sorted(runs, key=lambda r: r["name"])[-6:]
+    runs.sort(key=lambda r: r["name"])
+    if stage == "harvest":
+        harvests = runs
+    out["runs"][stage] = runs[-6:]
 
 path = os.path.join(i3, "logs", "status", hub + ".status")
 try:
@@ -191,7 +194,7 @@ def pages(path):
 if "oai_log" in out:
     log = out["oai_log"]
     log["pages"] = pages(log["path"])
-    for run in reversed(out["runs"]["harvest"]):
+    for run in reversed(harvests):
         if not run["end"] or run["end"] > log["start"]:
             continue
         found = [(s, p) for s, p in logs("oai-harvest-")
@@ -318,6 +321,7 @@ def find_process(d):
     script (its command), age (seconds), args, stage, stage_age, doing.
     None if nothing is."""
     hub, script, stage, stage_age, doing = d["hub"], None, None, None, ""
+    own = None
     for p in d["procs"]:
         args = p["args"]
         m = SCRIPT_RE.match(args)
@@ -331,6 +335,11 @@ def find_process(d):
             elif script is None or p["age"] > script["age"]:
                 script = {"name": name, "args": m.group(3).split(), "age": p["age"]}
             continue
+        # The hub's own script, such as tn-delta-ingest.sh, which doesn't name it.
+        if m and OWN_SCRIPTS.get(m.group(1)) == hub and hub not in OWN_MONITOR:
+            if own is None or p["age"] > own["age"]:
+                own = {"name": m.group(1), "args": m.group(3).split(), "age": p["age"]}
+            continue
         m = re.search(r"dpla\.ingestion3\.entries\.ingest\.(\w+)", args)
         if m and m.group(1) in JAVA_STAGE and f"--name={hub}" in args.split():
             stage, stage_age = JAVA_STAGE[m.group(1)], p["age"]
@@ -339,6 +348,7 @@ def find_process(d):
         m = re.search(r"aws s3 (?:sync|cp) \S*/data/+" + re.escape(hub) + r"/(harvest|mapping|enrichment)/", args)
         if m:
             doing = f"uploading the {m.group(1)} to S3"
+    script = script or own
     if script is None and stage is None:
         return None
     return {"script": script, "stage": stage, "stage_age": stage_age, "doing": doing,
@@ -471,7 +481,7 @@ def page_progress(d, since):
     if not log or not log["start"] or log["start"] < since - 60 or not log.get("pages"):
         return ["No progress count in this harvest's log"]
     done, before = log["pages"], log.get("last_pages")
-    lines = [f"{done:,} page{"" if done == 1 else "s"} fetched, the last one {fmt_duration(d['now'] - log['time'])} ago. "
+    lines = [f"{done:,} page{'' if done == 1 else 's'} fetched, the last one {fmt_duration(d['now'] - log['time'])} ago. "
              "This feed doesn't say how many there are"]
     if before:
         last = f"The last finished harvest ({fmt_day(log['last_start'])}) took {before:,} pages"
@@ -552,7 +562,8 @@ def report_running(d, proc):
         headline = f"RUNNING: {doing or 'between steps'}"
     lines = [c(YELLOW, headline), f"Started {fmt_time(since)}, {fmt_duration(proc['age'])} ago"]
     if script["name"]:
-        lines[-1] += f" ({' '.join([script['name'], d['hub']] + args)})"
+        named = [] if script["name"] in OWN_SCRIPTS else [d["hub"]]
+        lines[-1] += f" ({' '.join([script['name']] + named + args)})"
     lines.append("")
     for i, name in enumerate(STAGES):
         run = mine.get(name)
@@ -690,6 +701,10 @@ def report_idle(d):
 
 def report(d):
     proc = find_process(d)
+    if not proc and d["hub"] in OWN_MONITOR and d["hub"] in running_hubs(d["procs"]):
+        # A step only its own pipeline has, such as NARA's merge.
+        return (f"{c(BOLD, d['hub'])}  {c(YELLOW, 'RUNNING')}: for its progress, "
+                f"python3 {OWN_MONITOR[d['hub']]}")
     lines = report_running(d, proc) if proc else report_idle(d)
     lines[0] = f"{c(BOLD, d['hub'])}  {lines[0]}"
     batch, others = d.get("batch") or [], other_hubs(d)
@@ -715,16 +730,7 @@ def report_current():
         if not last:
             return "No ingest is running, and there's no record of an earlier one on the box."
         return f"No ingest is running. The last one attempted was {last}:\n\n{report(fetch(last))}"
-    reports = []
-    for hub in running:
-        d = fetch(hub)
-        if hub in OWN_MONITOR and not find_process(d):
-            # A step only its own pipeline has, such as NARA's merge.
-            reports.append(f"{c(BOLD, hub)}  {c(YELLOW, 'RUNNING')}: for its progress, "
-                           f"python3 {OWN_MONITOR[hub]}")
-        else:
-            reports.append(report(d))
-    return "\n\n".join(reports)
+    return "\n\n".join(report(fetch(hub)) for hub in running)
 
 
 def main():
