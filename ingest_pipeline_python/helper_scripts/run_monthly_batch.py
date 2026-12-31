@@ -379,7 +379,7 @@ def fire_batch(hubs, batch_log, skipped_hubs=None, excluded_hubs=None):
     ok(f"Batch launched on EC2 (PID {pid})")
     info(f"Log:  {batch_log}")
     info(f"Tail: ssh ec2-user@<box> tail -f {batch_log}")
-    info(f"Or:   python3 ingest_pipeline_python/helper_scripts/check_ingest.py <hub>")
+    info("Or:   python3 ingest_pipeline_python/helper_scripts/check_ingest.py")
 
 # ── main ──────────────────────────────────────────────────────────────────────
 

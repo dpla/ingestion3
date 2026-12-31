@@ -205,6 +205,65 @@ class CheckIngestTest(unittest.TestCase):
             "cursor=- | total=1000 | url=u | status=ok"])
         self.assertIn("500 of 1,000 (50%)", out)
 
+    def test_a_feed_with_no_total_is_measured_against_the_last_harvest(self):
+        def bhl(pages):  # BHL's real token: no cursor, no total
+            return "\n".join(f"2026-12-17T10:00:00 | set=item | token=||item|mods|item:{i}|2026-12-31T16:00:22Z | "
+                             f"cursor=- | total=- | url=u | status={s}" for i in range(pages) for s in ("pending", "ok"))
+        self.run_dir("harvest", 30 * DAY, 29 * DAY)
+        self.write(self.i3 / "logs" / f"oai-harvest-nypl-{self.stamp(30 * DAY - 5)}.log", bhl(400), 29 * DAY)
+        # A later attempt that never finished isn't the one to measure against.
+        self.run_dir("harvest", 9 * DAY)
+        self.write(self.i3 / "logs" / f"oai-harvest-nypl-{self.stamp(9 * DAY - 5)}.log", bhl(7), 9 * DAY)
+        self.run_dir("harvest", HOUR)
+        out = self.harvesting("oai-harvest", [bhl(100)])
+        self.assertIn("100 pages fetched", out)
+        self.assertIn("took 400 pages. If this one is the same size: 25%, about 3h 0m left", out)
+        out = self.harvesting("oai-harvest", [bhl(401)])
+        self.assertIn("should be nearly done", out)
+
+    def test_a_feed_with_no_total_and_no_earlier_harvest(self):
+        out = self.harvesting("oai-harvest", ["2026-12-17T10:00:00 | set=a | token=x | cursor=- | total=- | url=u | status=ok"])
+        self.assertIn("1 page fetched", out)
+        self.assertNotIn("The last finished harvest", out)
+
+    # ---------- no hub given ----------
+    def current(self):
+        """report_current() with the probes run here, against the stand-in box."""
+        def on_box(probe, *args):
+            if probe is ci.PROBE:
+                return self.probe(args[0])
+            env = {**os.environ, "PATH": f"{self.home / 'bin'}:{os.environ['PATH']}"}
+            r = subprocess.run([sys.executable, "-", str(self.data), str(self.i3)], input=probe,
+                               capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout.split("CHECK_INGEST=", 1)[1])
+        original, ci.run_on_box = ci.run_on_box, on_box
+        try:
+            return ci.report_current()
+        finally:
+            ci.run_on_box = original
+
+    def test_no_hub_reports_everything_running(self):
+        self.ps((HOUR, f"bash {SCRIPTS}/ingest.sh nypl"), (HOUR, self.java("HarvestEntry")),
+                (MIN, self.java("MappingEntry", "ohio")), (MIN, f"bash {SCRIPTS}/harvest/nara-ingest.sh --month=202612"),
+                (MIN, f"bash {SCRIPTS}/discover.sh getty"))
+        out = self.current()
+        self.assertIn("nypl  RUNNING: harvest", out)
+        self.assertIn("ohio  RUNNING: mapping", out)
+        self.assertIn("nara  RUNNING: for its progress, python3 special_cases/nara/check_nara.py", out)
+        self.assertNotIn("getty", out)
+
+    def test_no_hub_and_nothing_running_reports_the_last_attempt(self):
+        self.run_dir("harvest", 2 * DAY, 2 * DAY - HOUR, hub="ohio")
+        self.publish(self.full_run(3 * DAY), 3 * DAY)
+        self.assertIn("No ingest is running. The last one attempted was ohio:\n\nohio  FINISHED", self.current())
+        # A harvest that failed at once leaves a status and no folder.
+        self.status("failed", HOUR, "Harvest failed")
+        self.assertIn("The last one attempted was nypl:\n\nnypl  FAILED", self.current())
+
+    def test_no_hub_and_nothing_ever_run(self):
+        self.assertIn("No ingest is running, and there's no record", self.current())
+
     def test_primo_lookups(self):
         out = self.harvesting("harvest", [
             "10:00:00 INFO  [w] P$ - Looked up 5,000 of 20,000 (4,990 retrieved, 10 gone, 0 failed)",
