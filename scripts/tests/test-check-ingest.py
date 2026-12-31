@@ -228,6 +228,15 @@ class CheckIngestTest(unittest.TestCase):
         self.assertIn("1 page fetched", out)
         self.assertNotIn("The last finished harvest", out)
 
+    def test_a_stuck_feed_shows_when_the_last_page_really_came(self):
+        def at(ago):
+            return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self.now - ago))
+        rest = "set=a | token=x | cursor=- | total=- | url=u | status="
+        # The log itself was written just now, by the page being waited for.
+        out = self.harvesting("oai-harvest", [f"{at(40 * MIN)} | {rest}ok", f"{at(20 * MIN)} | {rest}FAILED",
+                                              f"{at(0)} | {rest}pending"])
+        self.assertIn("1 page fetched, the last one 40m ago", out)
+
     # ---------- no hub given ----------
     def current(self):
         """report_current() with the probes run here, against the stand-in box."""
@@ -260,6 +269,10 @@ class CheckIngestTest(unittest.TestCase):
         out = self.current()
         self.assertIn("tn  RUNNING: between steps", out)
         self.assertIn("(tn-delta-ingest.sh)", out)
+
+    def test_emailing_on_its_own_is_running(self):
+        self.ps((MIN, "java -cp x dpla.ingestion3.utils.Emailer /home/ec2-user/data/ohio/mapping/m ohio"))
+        self.assertIn("ohio  RUNNING: emailing the hub", self.current())
 
     def test_nara_named_during_its_own_steps_isnt_reported_idle(self):
         self.ps((MIN, f"bash {SCRIPTS}/harvest/nara-ingest.sh --month=202612"))

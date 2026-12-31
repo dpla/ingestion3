@@ -182,25 +182,30 @@ for key, prefix, pattern in (("oai_log", "oai-harvest-", r"cursor="),
                     "tail": tail(path) if key == "harvest_log" else []}
 
 def pages(path):
-    """Pages an OAI harvest has fetched, from its log."""
+    """How many pages an OAI harvest has fetched, and when it got the last one.
+    The log is also written when a page is asked for or fails."""
+    count, last = 0, b""
     try:
         with open(path, "rb") as f:
-            return sum(b"| status=ok" in line for line in f)
+            for line in f:
+                if b"| status=ok" in line:
+                    count, last = count + 1, line
     except OSError:
-        return 0
+        pass
+    return count, epoch(last[:19].decode("utf-8", "replace"), "%Y-%m-%dT%H:%M:%S")
 
 # Some feeds give no total. How many pages the last finished harvest took is then
 # the only measure of how far this one is.
 if "oai_log" in out:
     log = out["oai_log"]
-    log["pages"] = pages(log["path"])
+    log["pages"], log["last_page"] = pages(log["path"])
     for run in reversed(harvests):
         if not run["end"] or run["end"] > log["start"]:
             continue
         found = [(s, p) for s, p in logs("oai-harvest-")
                  if run["start"] - 60 <= (epoch(s, "%Y%m%d_%H%M%S") or 0) <= run["end"]]
         if found:
-            log["last_pages"], log["last_start"] = pages(max(found)[1]), run["start"]
+            log["last_pages"], log["last_start"] = pages(max(found)[1])[0], run["start"]
         break
 
 for path in glob.glob(os.path.join(os.path.dirname(data), "monthly-batch-*.sh")):
@@ -386,6 +391,9 @@ def running_hubs(procs):
         name = re.search(r" --name=([a-z0-9_-]+)( |$)", p["args"])
         if m and m.group(1) in JAVA_STAGE and name:
             found.add(name.group(1))
+        m = re.search(r"dpla\.ingestion3\.utils\.Emailer \S+ ([a-z0-9_-]+)( |$)", p["args"])
+        if m:
+            found.add(m.group(1))
     return sorted(found)
 
 
@@ -481,7 +489,8 @@ def page_progress(d, since):
     if not log or not log["start"] or log["start"] < since - 60 or not log.get("pages"):
         return ["No progress count in this harvest's log"]
     done, before = log["pages"], log.get("last_pages")
-    lines = [f"{done:,} page{'' if done == 1 else 's'} fetched, the last one {fmt_duration(d['now'] - log['time'])} ago. "
+    ago = f", the last one {fmt_duration(d['now'] - log['last_page'])} ago" if log.get("last_page") else ""
+    lines = [f"{done:,} page{'' if done == 1 else 's'} fetched{ago}. "
              "This feed doesn't say how many there are"]
     if before:
         last = f"The last finished harvest ({fmt_day(log['last_start'])}) took {before:,} pages"
