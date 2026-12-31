@@ -616,6 +616,8 @@ run_ingest_remap() {
 
 # Write per-hub status file so ingest-status.sh can show progress for manual runs
 # Usage: write_hub_status <hub> <status> [--error=msg] [--records=N]
+# started_at is when this script started, the same in every status it writes.
+RUN_STARTED_AT="${RUN_STARTED_AT:-$(date +%Y-%m-%dT%H:%M:%S)}"
 write_hub_status() {
     local hub="$1" status="$2"
     shift 2
@@ -623,7 +625,7 @@ write_hub_status() {
     [[ -x "$py" ]] || py="python3"
     PYTHONPATH="${I3_HOME}${PYTHONPATH:+:$PYTHONPATH}" "$py" \
         -m scheduler.orchestrator.write_status "$hub" "$status" \
-        --status-dir="$I3_HOME/logs/status" "$@"
+        --status-dir="$I3_HOME/logs/status" --started-at="$RUN_STARTED_AT" "$@"
 }
 
 # =============================================================================

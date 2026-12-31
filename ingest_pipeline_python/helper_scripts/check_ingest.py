@@ -91,20 +91,29 @@ for line in ps.splitlines():
         out["procs"].append({"age": age, "args": clean(args if j < 0 else "java " + args[j:])})
 '''
 
-# Every hub's last attempt: when its newest run folder was started, or when
-# ingest.sh last wrote its status (a failed harvest can leave no folder).
+# When every hub's last attempt started, from its status file (a failed harvest
+# can leave no folder) and from run folders made outside the run that describes.
 FIND = COMMON + r'''
 data, i3 = sys.argv[1:3]
-seen = {}
+seen, ended = {}, {}
 for path in glob.glob(os.path.join(i3, "logs", "status", "*.status")):
-    seen[os.path.basename(path)[:-len(".status")]] = os.path.getmtime(path)
+    hub = os.path.basename(path)[:-len(".status")]
+    try:
+        started = json.loads(read(path)).get("started_at") or ""
+    except (ValueError, AttributeError):
+        started = ""
+    ended[hub] = os.path.getmtime(path)
+    seen[hub] = epoch(started[:19], "%Y-%m-%dT%H:%M:%S") or ended[hub]
+status_start = dict(seen)
 for stage in STAGES:
     for d in glob.glob(os.path.join(data, "*", stage, "*")):
         m = re.match(r"(\d{8}_\d{6})-", os.path.basename(d))
         when = epoch(m.group(1), "%Y%m%d_%H%M%S") if m else None
         if when:
             hub = os.path.basename(os.path.dirname(os.path.dirname(d)))
-            seen[hub] = max(when, seen.get(hub, 0))
+            # A later step of the run the status describes isn't a new attempt.
+            if not (hub in ended and status_start[hub] <= when <= ended[hub]):
+                seen[hub] = max(when, seen.get(hub, 0))
 out["last"] = sorted(([t, h] for h, t in seen.items()), reverse=True)[:5]
 print("CHECK_INGEST=" + json.dumps(out))
 '''

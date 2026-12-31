@@ -286,6 +286,33 @@ class CheckIngestTest(unittest.TestCase):
         self.status("failed", HOUR, "Harvest failed")
         self.assertIn("The last one attempted was nypl:\n\nnypl  FAILED", self.current())
 
+    def test_the_last_attempt_is_the_last_to_start_not_the_last_to_finish(self):
+        def status(hub, state, started, ago):
+            at = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(self.now - started))
+            self.write(self.i3 / "logs" / "status" / f"{hub}.status",
+                       json.dumps({"hub": hub, "status": state, "started_at": at}), ago)
+        # nypl ran for 9 hours; ohio started and failed during it.
+        self.run_dir("harvest", 10 * HOUR, 3 * HOUR)
+        self.run_dir("mapping", 3 * HOUR, 2 * HOUR)
+        status("nypl", "complete", 10 * HOUR, HOUR)
+        status("ohio", "failed", 5 * HOUR, 5 * HOUR - MIN)
+        self.assertIn("The last one attempted was ohio:", self.current())
+        # Run since, by something that writes no status.
+        self.run_dir("mapping", 30 * MIN, 20 * MIN)
+        self.assertIn("The last one attempted was nypl:", self.current())
+
+    def test_scripts_keep_the_start_time_across_statuses(self):
+        out = self.i3 / "logs" / "status"
+        script = (f'source "{ROOT}/scripts/common.sh" >/dev/null\n'
+                  f'write_hub_status nypl harvesting --status-dir="{out}"; cp "{out}/nypl.status" "{out}/first"\n'
+                  f'sleep 2; write_hub_status nypl complete --status-dir="{out}"')
+        env = {k: v for k, v in os.environ.items() if k != "RUN_STARTED_AT"}
+        subprocess.run(["bash", "-c", script], check=True, env=env, stdout=subprocess.DEVNULL)
+        first, last = (json.loads((out / n).read_text()) for n in ("first", "nypl.status"))
+        self.assertEqual([first["status"], last["status"]], ["harvesting", "complete"])
+        self.assertEqual(first["started_at"], last["started_at"])
+        self.assertLess(first["updated_at"], last["updated_at"])
+
     def test_no_hub_and_nothing_ever_run(self):
         self.assertIn("No ingest is running, and there's no record", self.current())
 
