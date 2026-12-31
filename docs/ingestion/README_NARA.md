@@ -70,9 +70,9 @@ See `./scripts/harvest/nara-ingest.sh --help` for all options.
 
 **Freeing disk:** each run adds about 130 GB to the box. `launch_nara.py` offers to delete
 older runs before it launches. To do it any other time, run
-`ingest_pipeline_python/helper_scripts/cleanup_box.py --auto`. Both keep the newest complete
+`python3 ingest_pipeline_python/helper_scripts/cleanup_box.py --auto`. Both keep the newest complete
 run of each step, and delete older complete ones only once every file is in S3. Neither
-touches `delta/` or `originalRecords/`; use `cleanup_box.py --manual --hub nara` for those.
+touches `delta/` or `originalRecords/`; use `--manual --hub nara` for those.
 
 ---
 

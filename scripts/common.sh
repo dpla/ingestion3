@@ -968,6 +968,15 @@ sort_runs() {
         | LC_ALL=C sort | cut -f2-
 }
 
+# run_is_complete <hub> <run dir> — finished writing, and for a NARA merge,
+# finished merging: a failed one leaves a __tmp_* folder beside it and no summary.
+# No summary alone isn't a failure (a harvest that wasn't made by a merge).
+run_is_complete() {
+    [[ -f "$2/_SUCCESS" && "$2" != *__tmp_* ]] || return 1
+    [[ "$1" == nara && ! -f "$2/_LOGS/_SUMMARY.txt" ]] || return 0
+    ! compgen -G "$2__tmp_*" >/dev/null
+}
+
 # list_s3_complete_runs <hub> <stage> — names of the run dirs that have a
 # _SUCCESS in S3, one per line. Returns 1 if S3 couldn't be listed.
 list_s3_complete_runs() {

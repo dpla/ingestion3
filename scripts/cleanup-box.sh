@@ -6,9 +6,10 @@
 # be deleted and asks first.
 #
 # Usage:
-#   ./scripts/cleanup-box.sh auto [--dry-run] [--keep N]
+#   ./scripts/cleanup-box.sh auto [--dry-run] [--keep N] [--only PATHS]
 #       Run prune-hub-data.sh for every hub in i3.conf that has data here. NARA
 #       always keeps 1 run per step and is never uploaded from here.
+#       --only: delete nothing but these runs (full paths, one per line).
 #   ./scripts/cleanup-box.sh list [--hub HUB] [--others] [--top N]
 #       Biggest things that can be deleted, with each run's state in S3.
 #       --hub: only that hub. --others: only things that aren't pipeline runs.
@@ -28,11 +29,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
 export DPLA_DATA="${DPLA_DATA%/}"
-BOX_HOME="${CLEANUP_HOME:-$HOME}"
-BOX_TMP="${CLEANUP_TMP:-/tmp}"
+BOX_TMP="${CLEANUP_TMP:-/tmp}"   # CLEANUP_TMP is only for the tests
 TAB=$'\t'
 
-usage() { sed -n '8,19s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 1; }
+usage() { sed -n '8,20s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 1; }
 
 is_hub() { grep -q "^[[:space:]]*$1\.provider[[:space:]]*=" "$I3_CONF"; }
 
@@ -40,7 +40,7 @@ kb() { du -skx "$1" 2>/dev/null | cut -f1; }
 
 stop_if_busy() {
     local busy rc=0
-    busy=$(pgrep -u "$(id -u)" -f '^([^ ]*/)?bash [^ ]*scripts/(harvest/)?(ingest|harvest|remap|mapping|enrich|jsonl|discover|batch-ingest|auto-ingest|s3-sync|prune-hub-data|nara-ingest|tn-delta-ingest|community-webs-ingest|community-webs-export|fix-si|harvest-va)\.sh( |$)|monthly-batch-[A-Za-z0-9]+\.sh|java .*dpla\.ingestion3\.(entries|utils)\.') || rc=$?
+    busy=$(pgrep -u "$(id -u)" -f '^([^ ]*/)?bash ([^ ]*/)?(ingest|harvest|remap|mapping|enrich|jsonl|discover|batch-ingest|auto-ingest|s3-sync|prune-hub-data|nara-ingest|tn-delta-ingest|community-webs-ingest|community-webs-export|fix-si|harvest-va)\.sh( |$)|monthly-batch-[A-Za-z0-9]+\.sh|java .*dpla\.ingestion3\.(entries|utils)\.') || rc=$?
     [[ $rc -le 1 ]] || die "Couldn't check whether the pipeline is running (pgrep exit $rc); not deleting anything."
     [[ -z "$busy" ]] || die "The pipeline is running on the box (pid ${busy//$'\n'/, }); not deleting anything."
 }
@@ -56,6 +56,7 @@ auto() {
                 keep="${2:-}"
                 [[ "$keep" =~ ^[1-9][0-9]*$ ]] || die "--keep needs a whole number of 1 or more"
                 shift 2 ;;
+            --only) export PRUNE_ONLY="${2:-}"; [[ $# -ge 2 ]] || usage; shift 2 ;;
             *) usage ;;
         esac
     done
@@ -99,8 +100,8 @@ children() {
 # Never offered: the folders the pipeline itself runs from
 protected() {
     local p
-    for p in "$DPLA_DATA" "$I3_HOME" "$(dirname "$I3_CONF")" "$BOX_HOME/data" "$BOX_HOME/dpla" \
-             "$BOX_HOME/ingestion3" "$BOX_HOME/ingestion3-conf"; do
+    for p in "$DPLA_DATA" "$I3_HOME" "$(dirname "$I3_CONF")" "$HOME/data" "$HOME/dpla" \
+             "$HOME/ingestion3" "$HOME/ingestion3-conf"; do
         [[ "$p" == "$1" || "$p" == "$1"/* ]] && return 0
     done
     return 1
@@ -112,7 +113,8 @@ candidates() {
     while IFS= read -r dir; do
         hub=$(basename "$dir")
         [[ -z "${1:-}" || "$hub" == "$1" ]] || continue
-        if [[ ! -d "$dir" ]] || ! is_hub "$hub"; then printf '%s\n' "$dir"; continue; fi
+        # A folder with discovery/ ids is never offered whole, even if it's not in i3.conf
+        if [[ ! -d "$dir" ]] || { ! is_hub "$hub" && [[ ! -e "$dir/discovery" ]]; }; then printf '%s\n' "$dir"; continue; fi
         while IFS= read -r sub; do
             case "$(basename "$sub")" in
                 discovery) ;;   # ids Primo harvests are seeded from
@@ -128,7 +130,7 @@ candidates() {
     [[ -z "${1:-}" ]] || return 0
     while IFS= read -r f; do
         [[ -z "$f" ]] || protected "$f" || printf '%s\n' "$f"
-    done <<< "$(children "$BOX_HOME"; children "$BOX_TMP")" | while IFS= read -r f; do
+    done <<< "$(children "$HOME"; children "$BOX_TMP")" | while IFS= read -r f; do
         if [[ -O "$f" && ( -f "$f" || -d "$f" ) ]]; then printf '%s\n' "$f"; fi
     done
 }
@@ -148,7 +150,7 @@ parse_run() {
 run_flags() {
     local dir="$1" run flags="" cache="$CACHE/$RUN_HUB-$RUN_STAGE" missing
     run=$(basename "$dir")
-    [[ -f "$dir/_SUCCESS" ]] || flags="incomplete,"
+    run_is_complete "$RUN_HUB" "$dir" || flags="incomplete,"
     [[ "$(ls -1 "$(dirname "$dir")" | grep -E '^[0-9]{6,8}_[0-9]{6}-' | grep -v __tmp_ | sort_runs | tail -1)" != "$run" ]] || flags+="newest-here,"
     if [[ ! -e "$cache" && ! -e "$cache.failed" ]]; then
         list_s3_stage_keys "$RUN_HUB" "$RUN_STAGE" > "$cache" 2>/dev/null || mv "$cache" "$cache.failed"
@@ -188,7 +190,7 @@ list() {
         if [[ "$others" == true ]] && parse_run "$path"; then continue; fi
         size=$(kb "$path")
         printf '%s\t%s\n' "${size:-0}" "$path"
-    done | sort -rn > "$CACHE/sizes"
+    done | sort -rn > "$CACHE/sizes" || die "Couldn't build the list (is the disk completely full?)"
     head -n "$top" "$CACHE/sizes" | while IFS="$TAB" read -r size path; do
         if parse_run "$path"; then
             kind=run; owner="$RUN_HUB"; flags=$(run_flags "$path")

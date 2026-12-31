@@ -23,6 +23,9 @@
 # that failed (a __tmp_* folder beside it, no _LOGS/_SUMMARY.txt) counts as
 # incomplete. launch_nara.py has its own prune, which also protects --base.
 #
+# If PRUNE_ONLY is set (full run paths, one per line), only those can be deleted;
+# every check above still applies to them.
+#
 # Called by ingest.sh --prune, which 3_launch_ingest.py adds after showing you
 # the dry run and asking, and by cleanup-box.sh for every hub.
 
@@ -78,19 +81,12 @@ fi
 
 # Don't touch a hub that has a pipeline step running (Spark entry points all
 # take --name=<hub>). $PPID is ingest.sh when it calls us with --prune.
-busy=$(pgrep -u "$(id -u)" -f -- "--name=${HUB}( |\$)|^bash [^ ]*scripts/(ingest|harvest|remap|mapping|enrich|jsonl)\.sh ${HUB}( |\$)|^bash [^ ]*scripts/harvest/${HUB}-ingest\.sh( |\$)" \
+busy=$(pgrep -u "$(id -u)" -f -- "--name=${HUB}( |\$)|^([^ ]*/)?bash ([^ ]*/)?(ingest|harvest|remap|mapping|enrich|jsonl)\.sh ${HUB}( |\$)|^([^ ]*/)?bash ([^ ]*/)?${HUB}-ingest\.sh( |\$)" \
     | grep -v -x -e "$PPID" -e "$$" || true)
 if [[ -n "$busy" ]]; then
     echo "SKIP: a $HUB pipeline step is running (pid ${busy//$'\n'/, })"
     exit 0
 fi
-
-# Finished writing, and for a NARA merge, finished merging
-is_complete() {
-    [[ -f "$1/_SUCCESS" && "$1" != *__tmp_* ]] || return 1
-    [[ "$HUB" == nara && ! -f "$1/_LOGS/_SUMMARY.txt" ]] || return 0
-    ! compgen -G "$1__tmp_*" >/dev/null
-}
 
 delete_dir() {  # $1 = dir, $2 = why
     if [[ "$DRY_RUN" == true ]]; then
@@ -109,7 +105,7 @@ for stage in $STAGES; do
     runs=$(ls -1 "$stage_dir" | grep -E "$RUN_RE" | sort_runs || true)
     [[ -n "$runs" ]] || continue
 
-    keep=$(for r in $runs; do if is_complete "$stage_dir/$r"; then echo "$r"; fi; done | tail -n "$KEEP")
+    keep=$(for r in $runs; do if run_is_complete "$HUB" "$stage_dir/$r"; then echo "$r"; fi; done | tail -n "$KEEP")
     if [[ -z "$keep" ]]; then
         echo "KEEP ALL (no complete run found): $stage_dir"
         continue
@@ -128,7 +124,9 @@ for stage in $STAGES; do
         [[ -d "$d" ]] || continue
         if printf '%s\n' "$keep" | grep -qxF "$r"; then continue; fi
 
-        if ! is_complete "$d"; then
+        if [[ -n "${PRUNE_ONLY+set}" ]] && ! printf '%s\n' "$PRUNE_ONLY" | grep -qxF -- "$d"; then
+            echo "KEEP (not on the list that was confirmed): $d"
+        elif ! run_is_complete "$HUB" "$d"; then
             delete_dir "$d" "incomplete run"
         elif [[ "$s3_ok" != true ]]; then
             echo "KEEP (couldn't list S3): $d"

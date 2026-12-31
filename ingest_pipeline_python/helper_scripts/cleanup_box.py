@@ -75,21 +75,43 @@ def run_box(*args):
         raise RuntimeError(f"The box's output was cut off ({e}). Try a smaller --top or --hub.")
 
 
-def run_box_in_background(*args, poll_seconds=15):
+def run_box_in_background(*args, only=None, poll_seconds=15):
     """For deletes, which can include long uploads: runs on even if this
-    terminal closes. Returns (exit code, output)."""
+    terminal closes. `only` is the list of runs auto may delete. Returns
+    (exit code, output)."""
     log = f"{REPO_PATH}/logs/cleanup-box-{time.strftime('%Y%m%d_%H%M%S')}.log"
-    job = f"{box(*args)} > {log} 2>&1; echo $? > {log}.exitcode"
-    ssm_run(f"cd {REPO_PATH} && mkdir -p logs && "
-            f"{{ nohup setsid bash -c {shlex.quote(job)} </dev/null >/dev/null 2>&1 & }}")
+    command = box(*args)
+    if only is not None:
+        packed = base64.b64encode(gzip.compress("\n".join(only).encode())).decode()
+        command += f' --only "$(echo {packed} | base64 -d | gunzip)"'
+    job = f"{command} > {log} 2>&1; echo $? > {log}.exitcode"
+    # Try the log and the marker's folder first: with a full disk the delete would
+    # run but never report back
+    started = ssm_run(
+        f"cd {REPO_PATH} && mkdir -p logs && echo starting > {log} && [ -s {log} ] "
+        "|| { echo CANNOT_WRITE; exit 0; }\n"
+        f"nohup setsid bash -c {shlex.quote(job)} </dev/null >/dev/null 2>&1 &\n"
+        "echo PID $!")
+    m = re.search(r"^PID (\d+)$", started, re.M)
+    if "CANNOT_WRITE" in started:
+        raise RuntimeError(f"Nothing was deleted: can't write {log} on the box. "
+                           "If the disk is completely full, free a little space by hand first.")
+    if not m:
+        raise RuntimeError(f"Couldn't tell whether the delete started. Check {log} on the box.")
+    # The marker is read again once the process is gone, in case it finished in between
+    marker = f"cat {log}.exitcode 2>/dev/null"
+    poll = f"{marker} || {{ kill -0 {m[1]} 2>/dev/null && echo RUNNING; }} || {marker} || true"
     print(f"\n  Running on the box. It carries on if you close this. Log:\n  {log}")
     while True:
         time.sleep(poll_seconds)
-        rc = ssm_run(f"cat {log}.exitcode 2>/dev/null || true").strip()
-        if rc:
+        state = ssm_run(poll).strip()
+        if state.isdigit():
             break
+        if state != "RUNNING":
+            raise RuntimeError("The delete stopped without reporting a result, so some of it may have "
+                               f"been done. Check {log} on the box, then run this again.")
         print("  ...still working")
-    return int(rc), ssm_run(f"tail -n 150 {log}")
+    return int(state), ssm_run(f"tail -n 150 {log}")
 
 
 def disk():
@@ -185,7 +207,7 @@ def auto(keep):
     if not confirm_delete():
         print("  Cancelled. Nothing was deleted.")
         return 0
-    rc, out = run_box_in_background("auto", "--keep", keep)
+    rc, out = run_box_in_background("auto", "--keep", keep, only=[r[2] for r in plan])
     done = [r for r in rows(out, 4) if r[0] in ("DELETED", "SYNCED + DELETED")]
     for r in done:
         print(f"  {r[0]}: {short(r[2])}")

@@ -127,7 +127,7 @@ class CleanupBoxTest(unittest.TestCase):
         out, deletes = io.StringIO(), []
 
         def background(*args, **kwargs):
-            deletes.append(args)
+            deletes.append(args + (("only", kwargs["only"]) if "only" in kwargs else ()))
             return 0, "DELETED\t1\t/x\tin S3\n"
         with mock.patch.object(box, "run_box", side_effect=lambda *a: (0, box_out.get(a[0], ""))), \
                 mock.patch.object(box, "run_box_in_background", background), \
@@ -162,7 +162,40 @@ class CleanupBoxTest(unittest.TestCase):
     def test_auto_shows_the_plan_and_passes_keep(self):
         out, deleted = self.run_main(["--auto", "--keep", "1"], ["delete"], {"list": self.LIST, "auto": self.PLAN})
         self.assertIn("1.0 GB  ohio/harvest/r0  (in S3)", out)
-        self.assertEqual(deleted, ("auto", "--keep", 1))
+        self.assertEqual(deleted, ("auto", "--keep", 1, "only", ["/home/ec2-user/data/ohio/harvest/r0"]))
+
+    def background(self, script, **kwargs):
+        """run_box_in_background against a real shell and a stand-in box script."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(f"{d}/scripts")
+            os.makedirs(f"{d}/bin")
+            Path(d, "scripts/cleanup-box.sh").write_text(script)
+            Path(d, "bin/setsid").write_text('#!/bin/sh\nexec "$@"\n')  # not on macOS
+            os.chmod(f"{d}/bin/setsid", 0o755)
+            env = dict(os.environ, PATH=f"{d}/bin:{os.environ['PATH']}")
+            if kwargs.pop("no_logs", False):
+                Path(d, "logs").write_text("")  # a file, so logs/ can't be made
+
+            def shell(cmd, timeout_seconds=0):
+                return subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, env=env).stdout
+            with mock.patch.object(box, "REPO_PATH", d), mock.patch.object(box, "ssm_run", shell), quiet():
+                try:
+                    return box.run_box_in_background("auto", poll_seconds=0.2, **kwargs)
+                finally:
+                    self.ran = os.path.exists(f"{d}/ran")
+
+    def test_background_delete_passes_the_confirmed_list_and_exit_code(self):
+        rc, out = self.background('printf "[%s]\\n" "$@"; sleep 0.5; exit 3\n', only=["/a/r1", "/a/r2"])
+        self.assertEqual((rc, out), (3, "[auto]\n[--only]\n[/a/r1\n/a/r2]\n"))
+
+    def test_background_delete_that_dies_is_reported_as_unknown(self):
+        with self.assertRaisesRegex(RuntimeError, "without reporting a result"):
+            self.background("kill -9 $PPID\n")
+
+    def test_background_delete_does_not_start_if_it_cannot_log(self):
+        with self.assertRaisesRegex(RuntimeError, "Nothing was deleted"):
+            self.background("touch ran\n", no_logs=True)
+        self.assertFalse(self.ran)
 
     def test_mode_is_required_and_flags_must_match_it(self):
         for argv in ([], ["--auto", "--manual"], ["--auto", "--hub", "x"], ["--manual", "--keep", "1"], ["--auto", "--keep", "0"]):
