@@ -331,4 +331,5 @@ ingest_args=("$HUB" --skip-harvest)
 # ingest.sh reports its own failures; don't post a second one from here.
 trap - EXIT
 [[ -n "$DELTA_CONF" ]] && rm -f "$DELTA_CONF"
+export RUN_STARTED_AT  # one run: ingest.sh's statuses keep this script's start
 exec bash "$SCRIPT_DIR/../ingest.sh" "${ingest_args[@]}"

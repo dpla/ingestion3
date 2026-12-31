@@ -243,7 +243,8 @@ Only send the email with `send-ingest-email.sh`, as above, once it prints `All f
 **Monitoring a running ingest:**
 
 ```bash
-python3 helper_scripts/check_ingest.py <hub>
+python3 helper_scripts/check_ingest.py         # whatever is running, or the last ingest attempted
+python3 helper_scripts/check_ingest.py <hub>   # one hub
 ```
 
 The first line is the answer:
@@ -257,7 +258,7 @@ The first line is the answer:
 | `FAILED` | Which step failed, with the reason or the end of the log |
 | `STOPPED` | It ended without reporting why, for example the box restarted |
 
-Below that is each step with its record count and how long it took, and the last published count to compare with. During a harvest it also shows how far along it is, when the harvester logs that. It works during a monthly batch too.
+Below that is each step with its record count and how long it took, and the last published count to compare with. During a harvest it also shows how far along it is, when the harvester logs that. Some feeds (such as BHL's) don't say how many records they have; for those it shows the pages fetched so far against the last finished harvest, which is only an estimate. It works during a monthly batch too.
 
 ---
 
@@ -447,7 +448,7 @@ Downloads the latest version of each repo to `/tmp/virginias-input` on EC2, then
 |---|---|
 | `1_monthly_run_schedule.py` … `6_postchecks.py` | The monthly sequence, in order |
 | `special_cases/` | NARA, Smithsonian, Community Webs, Virginias |
-| `helper_scripts/check_ingest.py` | Monitor a running ingest |
+| `helper_scripts/check_ingest.py` | Check on whatever is running, or on one hub |
 | `helper_scripts/hub_conf.py` | Not run directly: lets the numbered scripts import the shared i3.conf helpers from `2_preflight.py` |
 | `helper_scripts/onboarding.py` | First-time setup |
 | `helper_scripts/cleanup_box.py` | Free up disk on the ingest EC2 (`--auto` or `--manual`) |

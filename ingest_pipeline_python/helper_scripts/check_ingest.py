@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """
-Check on a hub's ingest: is it running, which step is it on, did it publish.
+Check on an ingest: is it running, which step is it on, did it publish.
 
-Sends one read-only command to the ingest EC2 through SSM. What it reports
-comes from:
+With no hub, it reports on whatever is running, or on the last ingest attempted
+if nothing is.
+
+Sends read-only commands to the ingest EC2 through SSM. What it reports comes
+from:
   - the running processes: which step is running, and since when. The Java
     process names the step and the hub, so this works during a monthly batch
     too, when ingest.sh's output isn't kept in <hub>-ingest.log
@@ -16,8 +19,8 @@ comes from:
 Anything it can't read is reported as unknown.
 
 Usage:
-    python3 helper_scripts/check_ingest.py                  # prompts for hub
-    python3 helper_scripts/check_ingest.py p2p
+    python3 helper_scripts/check_ingest.py                  # what's running now
+    python3 helper_scripts/check_ingest.py p2p              # one hub
 """
 
 import argparse
@@ -45,16 +48,15 @@ OWN_MONITOR = {
     "community-webs": "special_cases/community-webs/check_cw.py",
 }
 
-# Runs on the box and prints one JSON object. It only collects: every decision
-# is made here, where it can be tested. Times are epoch seconds, because the
-# box's clock and the reader's are in different timezones.
-PROBE = r'''
+# These run on the box and print one JSON object each. They only collect: every
+# decision is made here, where it can be tested. Times are epoch seconds, because
+# the box's clock and the reader's are in different timezones.
+COMMON = r'''
 import glob, json, os, re, subprocess, sys, time
-hub, data, i3, s3 = sys.argv[1:5]
 STAGES = ("harvest", "mapping", "enrichment", "jsonl")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 SECRET = re.compile(r"(?i)(api_?key=)[^&\s]+")
-out = {"now": time.time(), "hub": hub}
+out = {"now": time.time()}
 
 def read(path, limit=300000):
     """The last `limit` bytes of a file, or '' if it can't be read."""
@@ -75,17 +77,6 @@ def epoch(stamp, fmt):
 def clean(line, limit=400):
     return SECRET.sub(r"\1REDACTED", ANSI.sub("", line)).strip()[:limit]
 
-def manifest(text):
-    fields = {}
-    for line in text.splitlines():
-        key, sep, value = line.partition(":")
-        if sep:
-            fields[key.strip().lower()] = value.strip()
-    count = re.sub(r"\D", "", fields.get("record count", ""))
-    return {"count": int(count) if count else None,
-            "input": os.path.basename(fields.get("input", "").rstrip("/")),
-            "endpoint": SECRET.sub(r"\1REDACTED", fields.get("endpoint", ""))[:200]}
-
 ps = subprocess.run(["ps", "-ww", "-eo", "pid=,etimes=,args="],
                     stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout
 out["procs"] = []
@@ -98,6 +89,49 @@ for line in ps.splitlines():
         # Keep the parts that identify the process: Java's come after its flags.
         j = args.find("dpla.ingestion3.")
         out["procs"].append({"age": age, "args": clean(args if j < 0 else "java " + args[j:])})
+'''
+
+# When every hub's last attempt started, from its status file (a failed harvest
+# can leave no folder) and from run folders made outside the run that describes.
+FIND = COMMON + r'''
+data, i3 = sys.argv[1:3]
+seen, ended = {}, {}
+for path in glob.glob(os.path.join(i3, "logs", "status", "*.status")):
+    hub = os.path.basename(path)[:-len(".status")]
+    try:
+        started = json.loads(read(path)).get("started_at") or ""
+    except (ValueError, AttributeError):
+        started = ""
+    ended[hub] = os.path.getmtime(path)
+    seen[hub] = epoch(started[:19], "%Y-%m-%dT%H:%M:%S") or ended[hub]
+status_start = dict(seen)
+for stage in STAGES:
+    for d in glob.glob(os.path.join(data, "*", stage, "*")):
+        m = re.match(r"(\d{8}_\d{6})-", os.path.basename(d))
+        when = epoch(m.group(1), "%Y%m%d_%H%M%S") if m else None
+        if when:
+            hub = os.path.basename(os.path.dirname(os.path.dirname(d)))
+            # A later step of the run the status describes isn't a new attempt.
+            if not (hub in ended and status_start[hub] <= when <= ended[hub]):
+                seen[hub] = max(when, seen.get(hub, 0))
+out["last"] = sorted(([t, h] for h, t in seen.items()), reverse=True)[:5]
+print("CHECK_INGEST=" + json.dumps(out))
+'''
+
+PROBE = COMMON + r'''
+hub, data, i3, s3 = sys.argv[1:5]
+out["hub"] = hub
+
+def manifest(text):
+    fields = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition(":")
+        if sep:
+            fields[key.strip().lower()] = value.strip()
+    count = re.sub(r"\D", "", fields.get("record count", ""))
+    return {"count": int(count) if count else None,
+            "input": os.path.basename(fields.get("input", "").rstrip("/")),
+            "endpoint": SECRET.sub(r"\1REDACTED", fields.get("endpoint", ""))[:200]}
 
 out["runs"] = {}
 for stage in STAGES:
@@ -112,7 +146,10 @@ for stage in STAGES:
                "end": os.path.getmtime(success) if os.path.exists(success) else None}
         run.update(manifest(read(os.path.join(d, "_MANIFEST"))))
         runs.append(run)
-    out["runs"][stage] = sorted(runs, key=lambda r: r["name"])[-6:]
+    runs.sort(key=lambda r: r["name"])
+    if stage == "harvest":
+        harvests = runs
+    out["runs"][stage] = runs[-6:]
 
 path = os.path.join(i3, "logs", "status", hub + ".status")
 try:
@@ -133,11 +170,13 @@ if os.path.exists(path):
     out["log"] = {"path": path, "time": os.path.getmtime(path), "size": os.path.getsize(path),
                   "step": steps[-1].strip()[:200] if steps else "", "tail": tail(path)}
 
-def newest(prefix):
+def logs(prefix):
     named = re.compile(re.escape(prefix + hub) + r"-(\d{8}_\d{6})\.log$")
-    found = [(m.group(1), os.path.join(i3, "logs", n)) for n in os.listdir(os.path.join(i3, "logs"))
+    return [(m.group(1), os.path.join(i3, "logs", n)) for n in os.listdir(os.path.join(i3, "logs"))
              for m in [named.match(n)] if m] if os.path.isdir(os.path.join(i3, "logs")) else []
-    return max(found) if found else (None, None)
+
+def newest(prefix):
+    return max(logs(prefix), default=(None, None))
 
 for key, prefix, pattern in (("oai_log", "oai-harvest-", r"cursor="),
                              ("harvest_log", "harvest-", r"Looked up |OaiRequestInfo\(")):
@@ -150,6 +189,33 @@ for key, prefix, pattern in (("oai_log", "oai-harvest-", r"cursor="),
         out[key] = {"path": path, "start": epoch(stamp, "%Y%m%d_%H%M%S"),
                     "time": os.path.getmtime(path), "lines": [clean(l) for l in lines],
                     "tail": tail(path) if key == "harvest_log" else []}
+
+def pages(path):
+    """How many pages an OAI harvest has fetched, and when it got the last one.
+    The log is also written when a page is asked for or fails."""
+    count, last = 0, b""
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                if b"| status=ok" in line:
+                    count, last = count + 1, line
+    except OSError:
+        pass
+    return count, epoch(last[:19].decode("utf-8", "replace"), "%Y-%m-%dT%H:%M:%S")
+
+# Some feeds give no total. How many pages the last finished harvest took is then
+# the only measure of how far this one is.
+if "oai_log" in out:
+    log = out["oai_log"]
+    log["pages"], log["last_page"] = pages(log["path"])
+    for run in reversed(harvests):
+        if not run["end"] or run["end"] > log["start"]:
+            continue
+        found = [(s, p) for s, p in logs("oai-harvest-")
+                 if run["start"] - 60 <= (epoch(s, "%Y%m%d_%H%M%S") or 0) <= run["end"]]
+        if found:
+            log["last_pages"], log["last_start"] = pages(max(found)[1])[0], run["start"]
+        break
 
 for path in glob.glob(os.path.join(os.path.dirname(data), "monthly-batch-*.sh")):
     m = re.search(r"(?m)^HUBS=\((.*)\)", read(path))
@@ -200,15 +266,19 @@ print("CHECK_INGEST=" + json.dumps(out))
 '''
 
 
-def fetch(hub):
-    """What the probe found on the box."""
-    args = " ".join(shlex.quote(a) for a in (hub, DATA_ROOT, I3_HOME, f"{MASTER}/{s3_prefix(hub)}"))
-    out = ssm_run(f"python3 - {args} <<'CHECK_INGEST_END'\n{PROBE}\nCHECK_INGEST_END\n",
+def run_on_box(probe, *args):
+    """What a probe found on the box."""
+    args = " ".join(shlex.quote(a) for a in args)
+    out = ssm_run(f"python3 - {args} <<'CHECK_INGEST_END'\n{probe}\nCHECK_INGEST_END\n",
                   timeout_seconds=180, poll_seconds=3)
     for line in out.splitlines():
         if line.startswith("CHECK_INGEST="):
             return json.loads(line.split("=", 1)[1])
     raise RuntimeError(f"The box sent no result back:\n{out[-500:]}")
+
+
+def fetch(hub):
+    return run_on_box(PROBE, hub, DATA_ROOT, I3_HOME, f"{MASTER}/{s3_prefix(hub)}")
 
 
 # ---------- formatting ----------
@@ -265,6 +335,7 @@ def find_process(d):
     script (its command), age (seconds), args, stage, stage_age, doing.
     None if nothing is."""
     hub, script, stage, stage_age, doing = d["hub"], None, None, None, ""
+    own = None
     for p in d["procs"]:
         args = p["args"]
         m = SCRIPT_RE.match(args)
@@ -278,6 +349,11 @@ def find_process(d):
             elif script is None or p["age"] > script["age"]:
                 script = {"name": name, "args": m.group(3).split(), "age": p["age"]}
             continue
+        # The hub's own script, such as tn-delta-ingest.sh, which doesn't name it.
+        if m and OWN_SCRIPTS.get(m.group(1)) == hub and hub not in OWN_MONITOR:
+            if own is None or p["age"] > own["age"]:
+                own = {"name": m.group(1), "args": m.group(3).split(), "age": p["age"]}
+            continue
         m = re.search(r"dpla\.ingestion3\.entries\.ingest\.(\w+)", args)
         if m and m.group(1) in JAVA_STAGE and f"--name={hub}" in args.split():
             stage, stage_age = JAVA_STAGE[m.group(1)], p["age"]
@@ -286,6 +362,7 @@ def find_process(d):
         m = re.search(r"aws s3 (?:sync|cp) \S*/data/+" + re.escape(hub) + r"/(harvest|mapping|enrichment)/", args)
         if m:
             doing = f"uploading the {m.group(1)} to S3"
+    script = script or own
     if script is None and stage is None:
         return None
     return {"script": script, "stage": stage, "stage_age": stage_age, "doing": doing,
@@ -302,6 +379,31 @@ def other_hubs(d):
         elif m and m.group(1) == "nara-ingest.sh" and d["hub"] != "nara":
             found.append("nara")
     return sorted(set(found))
+
+
+HUB_SCRIPTS = ("ingest.sh", "harvest.sh", "remap.sh", "mapping.sh", "enrich.sh", "jsonl.sh", "s3-sync.sh")
+# Scripts for one hub, which don't name it on their command line.
+OWN_SCRIPTS = {"nara-ingest.sh": "nara", "fix-si.sh": "smithsonian", "tn-delta-ingest.sh": "tn",
+               "community-webs-ingest.sh": "community-webs", "community-webs-export.sh": "community-webs"}
+
+
+def running_hubs(procs):
+    """Every hub with a pipeline step running."""
+    found = set()
+    for p in procs:
+        m = SCRIPT_RE.match(p["args"])
+        if m and m.group(1) in OWN_SCRIPTS:
+            found.add(OWN_SCRIPTS[m.group(1)])
+        elif m and m.group(1) in HUB_SCRIPTS and m.group(2):
+            found.add(m.group(2))
+        m = re.search(r"dpla\.ingestion3\.entries\.ingest\.(\w+)", p["args"])
+        name = re.search(r" --name=([a-z0-9_-]+)( |$)", p["args"])
+        if m and m.group(1) in JAVA_STAGE and name:
+            found.add(name.group(1))
+        m = re.search(r"dpla\.ingestion3\.utils\.Emailer \S+ ([a-z0-9_-]+)( |$)", p["args"])
+        if m:
+            found.add(m.group(1))
+    return sorted(found)
 
 
 # ---------- the run ----------
@@ -386,7 +488,28 @@ def harvest_progress(d, since):
             left = "" if not name else " for the lookups" if name == "lookups" else " for this set"
             text += f"\nAbout {fmt_duration((total - current) / rate)} left{left}, at {rate * 3600:,.0f} an hour"
         return text.split("\n")
-    return ["No progress count in this harvest's log"]
+    return page_progress(d, since)
+
+
+def page_progress(d, since):
+    """For a feed that doesn't say how many records it has: pages fetched so far,
+    against the last finished harvest."""
+    log = d.get("oai_log")
+    if not log or not log["start"] or log["start"] < since - 60 or not log.get("pages"):
+        return ["No progress count in this harvest's log"]
+    done, before = log["pages"], log.get("last_pages")
+    ago = f", the last one {fmt_duration(d['now'] - log['last_page'])} ago" if log.get("last_page") else ""
+    lines = [f"{done:,} page{'' if done == 1 else 's'} fetched{ago}. "
+             "This feed doesn't say how many there are"]
+    if before:
+        last = f"The last finished harvest ({fmt_day(log['last_start'])}) took {before:,} pages"
+        elapsed = log["time"] - log["start"]
+        if done >= before:
+            lines.append(f"{last}, so this one should be nearly done")
+        else:
+            left = f", about {fmt_duration((before - done) * elapsed / done)} left" if elapsed > 0 else ""
+            lines.append(f"{last}. If this one is the same size: {done / before * 100:.0f}%{left}")
+    return lines
 
 
 # ---------- report ----------
@@ -457,7 +580,8 @@ def report_running(d, proc):
         headline = f"RUNNING: {doing or 'between steps'}"
     lines = [c(YELLOW, headline), f"Started {fmt_time(since)}, {fmt_duration(proc['age'])} ago"]
     if script["name"]:
-        lines[-1] += f" ({' '.join([script['name'], d['hub']] + args)})"
+        named = [] if script["name"] in OWN_SCRIPTS else [d["hub"]]
+        lines[-1] += f" ({' '.join([script['name']] + named + args)})"
     lines.append("")
     for i, name in enumerate(STAGES):
         run = mine.get(name)
@@ -595,6 +719,10 @@ def report_idle(d):
 
 def report(d):
     proc = find_process(d)
+    if not proc and d["hub"] in OWN_MONITOR and d["hub"] in running_hubs(d["procs"]):
+        # A step only its own pipeline has, such as NARA's merge.
+        return (f"{c(BOLD, d['hub'])}  {c(YELLOW, 'RUNNING')}: for its progress, "
+                f"python3 {OWN_MONITOR[d['hub']]}")
     lines = report_running(d, proc) if proc else report_idle(d)
     lines[0] = f"{c(BOLD, d['hub'])}  {lines[0]}"
     batch, others = d.get("batch") or [], other_hubs(d)
@@ -611,28 +739,35 @@ def report(d):
     return "\n".join(lines)
 
 
+def report_current():
+    """No hub given: whatever is running, or the last ingest attempted."""
+    found = run_on_box(FIND, DATA_ROOT, I3_HOME)
+    running = running_hubs(found["procs"])
+    if not running:
+        last = next((h for _, h in found["last"] if HUB_RE.match(h)), None)
+        if not last:
+            return "No ingest is running, and there's no record of an earlier one on the box."
+        return f"No ingest is running. The last one attempted was {last}:\n\n{report(fetch(last))}"
+    return "\n\n".join(report(fetch(hub)) for hub in running)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check on a DPLA hub ingest.")
-    parser.add_argument("hub", nargs="?", help="Hub name (e.g. p2p). Prompts if omitted.")
-    hub = parser.parse_args().hub
-    if not hub:
-        try:
-            hub = input("Hub: ")
-        except EOFError:
-            sys.exit("No hub provided.")
-    hub = hub.strip().lower()
-    if not HUB_RE.match(hub):
+    parser.add_argument("hub", nargs="?", help="Hub name (e.g. p2p). Default: whatever is running, "
+                                               "or the last ingest attempted.")
+    hub = (parser.parse_args().hub or "").strip().lower()
+    if hub and not HUB_RE.match(hub):
         sys.exit(f"Invalid hub name: {hub!r}")
     if not INSTANCE_ID:
         sys.exit("INGEST_INSTANCE_ID isn't set. Run helper_scripts/onboarding.py first.")
     try:
-        data = fetch(hub)
+        text = report(fetch(hub)) if hub else report_current()
     except RuntimeError as e:
         if "InvalidInstanceId" in str(e):
             sys.exit(f"The ingest box ({INSTANCE_ID}) isn't answering. It may be stopped, "
                      "in which case nothing is running on it.")
         sys.exit(f"Couldn't check the box: {e}")
-    print(f"\n{report(data)}\n")
+    print(f"\n{text}\n")
 
 
 if __name__ == "__main__":
