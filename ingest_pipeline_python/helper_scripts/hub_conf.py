@@ -18,6 +18,7 @@ CONF_PATH = _preflight.CONF_PATH
 INSTANCE_ID = _preflight.INSTANCE_ID
 MONTH_NAMES = _preflight.MONTH_NAMES
 PIPELINE_PROCS_CMD = _preflight.PIPELINE_PROCS_CMD
+REPO_PATH = _preflight.REPO_PATH
 S3_PREFIX_ALIASES = _preflight.S3_PREFIX_ALIASES
 s3_prefix = _preflight.s3_prefix
 SPECIAL_CASE_NOTES = _preflight.SPECIAL_CASE_NOTES

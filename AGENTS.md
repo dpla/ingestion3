@@ -157,5 +157,6 @@ The JAR is preferred for all usage. Rebuild after code changes with `sbt assembl
 | `IOException: Failed to delete` with double-nested path | `--output` was `$DPLA_DATA/$PROVIDER` instead of `$DPLA_DATA` | Fix the output arg; delete the double-nested directory |
 | Orphan Java processes after killing a script | sbt forks a child JVM; killing the parent leaves the child running | Use `kill_tree()` (built into all scripts via common.sh) or `pkill -f 'java.*ingestion'` |
 | `_temporary` directories but no `_SUCCESS` | Incomplete Spark write (crash or kill) | Delete the incomplete timestamped directory and retry |
+| `No space left on device`, or preflight fails on disk space | The ingest EC2 is full of old runs | `ingest_pipeline_python/helper_scripts/cleanup_box.py --auto`, then `--manual` for leftovers ([SCRIPTS.md](scripts/SCRIPTS.md), "cleanup-box.sh") |
 | sbt project lock conflict | Two sbt processes for the same project | Use the fat JAR (no sbt lock needed), or wait for the first to finish |
 | Duplicate log lines | sbt writes to both stdout and stderr | Scripts pipe through dedup; check for multiple processes writing to same log |

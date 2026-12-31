@@ -163,11 +163,6 @@ then pass "--keep 1 keeps only the newest"
 else fail "--keep 1"; fi
 
 # ---------------------------------------------------------------------------
-rc=0; out=$("${ENVV[@]}" bash "$PRUNE" nara --dry-run 2>&1) || rc=$?
-if [ "$rc" -ne 0 ] && echo "$out" | grep -q "NARA has its own prune"
-then pass "refuses nara"
-else fail "nara refusal"; fi
-
 rc=0; out=$("${ENVV[@]}" bash "$PRUNE" nosuchhub 2>&1) || rc=$?
 if [ "$rc" -eq 0 ] && echo "$out" | grep -q "Nothing to prune"
 then pass "missing hub dir is a no-op"

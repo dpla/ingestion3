@@ -450,6 +450,7 @@ Downloads the latest version of each repo to `/tmp/virginias-input` on EC2, then
 | `helper_scripts/check_ingest.py` | Monitor a running ingest |
 | `helper_scripts/hub_conf.py` | Not run directly: lets the numbered scripts import the shared i3.conf helpers from `2_preflight.py` |
 | `helper_scripts/onboarding.py` | First-time setup |
+| `helper_scripts/cleanup_box.py` | Free up disk on the ingest EC2 (`--auto` or `--manual`) |
 | `helper_scripts/skip_safety_check.py` | Publish an ingest the >5% safety check blocked, after you've reviewed the drop |
 | `helper_scripts/takedown.py` | Take items down from dp.la and the S3 master dataset |
 | `helper_scripts/run_monthly_batch.py` | Launch all of a month's standard hubs in sequence (used by the Monthly Hub Batch workflow). Skips hubs with a JSONL snapshot in S3 dated this month (looked up under the hub's S3 folder, e.g. `hathitrust/` for `hathi`), and won't launch while the pipeline is running on the box |
@@ -457,6 +458,15 @@ Downloads the latest version of each repo to `/tmp/virginias-input` on EC2, then
 | `helper_scripts/resolve_file_delivery.py` | Not run directly: picks a file hub's delivery at harvest time for `ingest.sh` / `harvest.sh` (see `scripts/SCRIPTS.md`, "File hubs: which delivery is harvested") |
 
 ---
+
+## When the Box Is Full
+
+```bash
+python3 helper_scripts/cleanup_box.py --auto     # old runs of every hub
+python3 helper_scripts/cleanup_box.py --manual   # biggest things; pick what to delete
+```
+
+Both show what would go and delete only after you type `delete`. Start with `--auto`. Use `--manual` for leftovers, or `--manual --hub <hub>` to remove a bad run. Nothing is deleted from S3. Details: [scripts/SCRIPTS.md](../scripts/SCRIPTS.md) under "cleanup-box.sh".
 
 ## When the Safety Check Blocks an Ingest
 
@@ -527,6 +537,9 @@ Then re-run or use `--resume` / `--cluster-id` to pick up where you left off.
 
 **Ingest failed mid-run**
 Use `--resume-from <stage>` in `3_launch_ingest.py` to restart from mapping, enrichment, or jsonl without re-harvesting.
+
+**Box is full (`No space left on device`, or preflight's disk check fails)**
+Run `helper_scripts/cleanup_box.py --auto`. See [When the Box Is Full](#when-the-box-is-full).
 
 **Cluster monitoring crashes**
 Your IAM user needs EMR read permissions. Resume with `--cluster-id j-XXXXX` once permissions are sorted.

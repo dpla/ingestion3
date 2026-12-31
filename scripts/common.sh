@@ -961,6 +961,13 @@ list_s3_stage_keys() {
         'index($NF, p) == 1 { k = substr($NF, length(p) + 1); if (k ~ /^[^\/]+\/./) print k }'
 }
 
+# sort_runs — sort run folder names on stdin, oldest first. Some NARA merges are
+# named YYYYMM_000000, which counts as the start of that month.
+sort_runs() {
+    awk '{ k = $0; if (k ~ /^[0-9][0-9][0-9][0-9][0-9][0-9]_/) k = substr(k, 1, 6) "00" substr(k, 7); print k "\t" $0 }' \
+        | LC_ALL=C sort | cut -f2-
+}
+
 # list_s3_complete_runs <hub> <stage> — names of the run dirs that have a
 # _SUCCESS in S3, one per line. Returns 1 if S3 couldn't be listed.
 list_s3_complete_runs() {

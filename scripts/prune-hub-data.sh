@@ -17,10 +17,14 @@
 #     there was held back on purpose (safety check, --skip-s3-sync)
 #
 # --dry-run prints what would happen (WOULD DELETE / WOULD SYNC + DELETE) and
-# changes nothing. NARA has its own prune (launch_nara.py step 1b).
+# changes nothing.
+#
+# NARA: mapping, enrichment and jsonl are under $DPLA_DATA/nara/nara/, and a merge
+# that failed (a __tmp_* folder beside it, no _LOGS/_SUMMARY.txt) counts as
+# incomplete. launch_nara.py has its own prune, which also protects --base.
 #
 # Called by ingest.sh --prune, which 3_launch_ingest.py adds after showing you
-# the dry run and asking.
+# the dry run and asking, and by cleanup-box.sh for every hub.
 
 set -euo pipefail
 
@@ -29,6 +33,7 @@ source "$SCRIPT_DIR/common.sh"
 
 STAGES="harvest mapping enrichment jsonl"
 RUN_RE='^[0-9]{8}_[0-9]{6}-'
+NARA_RUN_RE='^[0-9]{6,8}_[0-9]{6}-'   # some NARA merges are named YYYYMM_000000
 
 usage() {
     echo "Usage: $0 <hub> [--dry-run] [--no-upload] [--keep N]"
@@ -63,7 +68,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$HUB" =~ ^[a-z0-9_-]+$ ]] || die "Invalid hub name: $HUB"
-[[ "$HUB" != "nara" ]] || die "NARA has its own prune (launch_nara.py step 1b); not pruning it here."
+[[ "$HUB" != "nara" ]] || RUN_RE="$NARA_RUN_RE"
 
 HUB_DIR="$DPLA_DATA/$HUB"
 if [[ ! -d "$HUB_DIR" ]]; then
@@ -73,12 +78,19 @@ fi
 
 # Don't touch a hub that has a pipeline step running (Spark entry points all
 # take --name=<hub>). $PPID is ingest.sh when it calls us with --prune.
-busy=$(pgrep -u "$(id -u)" -f -- "--name=${HUB}( |\$)|^bash [^ ]*scripts/(ingest|harvest|remap|mapping|enrich|jsonl)\.sh ${HUB}( |\$)" \
+busy=$(pgrep -u "$(id -u)" -f -- "--name=${HUB}( |\$)|^bash [^ ]*scripts/(ingest|harvest|remap|mapping|enrich|jsonl)\.sh ${HUB}( |\$)|^bash [^ ]*scripts/harvest/${HUB}-ingest\.sh( |\$)" \
     | grep -v -x -e "$PPID" -e "$$" || true)
 if [[ -n "$busy" ]]; then
     echo "SKIP: a $HUB pipeline step is running (pid ${busy//$'\n'/, })"
     exit 0
 fi
+
+# Finished writing, and for a NARA merge, finished merging
+is_complete() {
+    [[ -f "$1/_SUCCESS" && "$1" != *__tmp_* ]] || return 1
+    [[ "$HUB" == nara && ! -f "$1/_LOGS/_SUMMARY.txt" ]] || return 0
+    ! compgen -G "$1__tmp_*" >/dev/null
+}
 
 delete_dir() {  # $1 = dir, $2 = why
     if [[ "$DRY_RUN" == true ]]; then
@@ -91,12 +103,13 @@ delete_dir() {  # $1 = dir, $2 = why
 failed=0
 for stage in $STAGES; do
     stage_dir="$HUB_DIR/$stage"
+    if [[ "$HUB" == nara && "$stage" != harvest ]]; then stage_dir="$HUB_DIR/nara/$stage"; fi
     [[ -d "$stage_dir" ]] || continue
 
-    runs=$(ls -1 "$stage_dir" | grep -E "$RUN_RE" | sort || true)
+    runs=$(ls -1 "$stage_dir" | grep -E "$RUN_RE" | sort_runs || true)
     [[ -n "$runs" ]] || continue
 
-    keep=$(for r in $runs; do if [[ -f "$stage_dir/$r/_SUCCESS" ]]; then echo "$r"; fi; done | tail -n "$KEEP")
+    keep=$(for r in $runs; do if is_complete "$stage_dir/$r"; then echo "$r"; fi; done | tail -n "$KEEP")
     if [[ -z "$keep" ]]; then
         echo "KEEP ALL (no complete run found): $stage_dir"
         continue
@@ -115,7 +128,7 @@ for stage in $STAGES; do
         [[ -d "$d" ]] || continue
         if printf '%s\n' "$keep" | grep -qxF "$r"; then continue; fi
 
-        if [[ ! -f "$d/_SUCCESS" ]]; then
+        if ! is_complete "$d"; then
             delete_dir "$d" "incomplete run"
         elif [[ "$s3_ok" != true ]]; then
             echo "KEEP (couldn't list S3): $d"

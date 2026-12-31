@@ -2,7 +2,7 @@
 
 Perform S3 and AWS data operations for the ingestion pipeline using the project's scripts. Includes finding latest data in S3 and syncing hub data.
 
-**Apply when:** User says sync to S3, check S3 sync, upload to S3, AWS bucket, check JSONL sync, latest S3 data, or when was hub last ingested.
+**Apply when:** User says sync to S3, check S3 sync, upload to S3, AWS bucket, check JSONL sync, latest S3 data, when was hub last ingested, box/EC2 disk is full, or clean up the box.
 
 **Environment:** See [AGENTS.md](../../AGENTS.md) § Environment and build.
 
@@ -43,6 +43,17 @@ Do not bypass with raw `aws s3 sync` unless necessary.
 ```
 
 See [scripts/SCRIPTS.md](../../scripts/SCRIPTS.md) for options.
+
+## Clean Up the Box's Disk
+
+When the ingest EC2 is full, from `ingest_pipeline_python/` (both show what would go and delete only after the user types `delete`):
+
+```bash
+python3 helper_scripts/cleanup_box.py --auto                 # every hub's old runs
+python3 helper_scripts/cleanup_box.py --manual [--hub <hub>] # biggest things, or one hub's bad run; pick by number
+```
+
+Nothing is deleted from S3. Don't `rm` run folders by hand: the script checks S3 first.
 
 ## Anomaly Detection
 

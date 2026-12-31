@@ -20,6 +20,7 @@ Scripts are grouped by purpose. Run from repo root (e.g. `./scripts/ingest.sh ma
 | Script | Purpose | Usage |
 |--------|---------|-------|
 | `ingest.sh` | Full pipeline (harvest → map → enrich → jsonl → S3 sync); syncs each step's output to S3 as it finishes; self-re-execs under `setsid` to escape SSM's 60-min process-group kill | `./scripts/ingest.sh <hub> [--prune]` |
+| `cleanup-box.sh` | Find and delete old data on the box across all hubs. Run it through `cleanup_box.py`, which asks first | `./scripts/cleanup-box.sh auto\|list\|delete` |
 | `prune-hub-data.sh` | Delete a hub's old runs from the box: keeps the newest 2 complete per step, deletes older ones once they're in S3 | `./scripts/prune-hub-data.sh <hub> [--dry-run] [--no-upload] [--keep N]` |
 | `ingest-watchdog.sh` | Cron watchdog: detects ingests killed by SIGKILL and alerts Slack | `*/5 * * * * /home/ec2-user/ingestion3/scripts/ingest-watchdog.sh` (via crontab) |
 | `harvest.sh` | Harvest records from OAI/API/file source | `./scripts/harvest.sh <hub>` |
@@ -47,6 +48,7 @@ Scripts are grouped by purpose. Run from repo root (e.g. `./scripts/ingest.sh ma
 | `curated_membership.py` | Refresh the exhibition/source-set membership snapshot used by the JSONL export | `python3 scripts/curated_membership.py` |
 | *scheduling_emails* (Python) | Monthly pre-scheduling email to hub contacts | `./venv/bin/python -m scheduler.orchestrator.scheduling_emails [--month=N] --dry-run \| --draft \| --send` |
 | `status/ingest-status.sh` | Check ingest status (orchestrator or manual runs) | `./scripts/status/ingest-status.sh` |
+| *cleanup_box.py* (Python) | Free up disk on the ingest box: `--auto` prunes every hub's old runs, `--manual` lists the biggest things to pick from. Shows what would go, then asks | `python3 ingest_pipeline_python/helper_scripts/cleanup_box.py --auto\|--manual` |
 | *skip_safety_check.py* (Python) | Publish an ingest the >5% safety check blocked, after review: shows counts, asks, syncs only that snapshot, asks before the partner email. Refuses unfinished, empty, non-unique (or unchecked), already-synced or older-than-S3 snapshots, unreadable S3 state or previous count, and Community Webs/NARA. See `ingest_pipeline_python/README.md` | `python3 ingest_pipeline_python/helper_scripts/skip_safety_check.py <hub> [--snapshot <dir>]` |
 | *takedown.py* (Python) | Take items down from S3 and the live index with the dpla-takedown checks (source check, exact live-index count, asks before deleting, S3 before the live index, API verification; exits nonzero unless the final API checks pass. An S3 removal count that differs from the number expected doesn't change the exit status once you confirm continuing). See `ingest_pipeline_python/README.md` | `./venv/bin/python ingest_pipeline_python/helper_scripts/takedown.py <id>... \| -f ids.txt [--dry-run]` |
 | `communication/notify-harvest-failure.sh` | Send Slack and email (tech@dp.la) on harvest failure | `./scripts/communication/notify-harvest-failure.sh <hub> "<error>"` |
@@ -118,9 +120,26 @@ log_info "Platform is: $PLATFORM"
 
 ## Script Details
 
+### cleanup-box.sh - Clean up the box across all hubs
+
+Run it from your machine; it shows what would go and asks before deleting:
+
+```bash
+cd ingest_pipeline_python
+python3 helper_scripts/cleanup_box.py --auto               # every hub's old runs
+python3 helper_scripts/cleanup_box.py --auto --keep 1      # keep 1 complete run per step instead of 2
+python3 helper_scripts/cleanup_box.py --manual             # biggest things on the box; pick by number
+python3 helper_scripts/cleanup_box.py --manual --hub ohio  # only ohio, e.g. to remove a bad run
+```
+
+- **`--auto`** runs `prune-hub-data.sh` (below) for every hub in i3.conf. NARA always keeps 1 run per step, and its runs that aren't in S3 are kept, not uploaded. It also lists the biggest leftovers that aren't runs (old deliveries, test checkouts, temp folders) but never deletes them.
+- **`--manual`** shows each item's size and date. For runs it also shows whether every file is in S3, whether it's unfinished, the newest on the box, or the JSONL the indexer uses. It deletes whatever you pick, even if it isn't in S3, after a warning. It never offers `discovery/` ids or the `ingestion3` and `ingestion3-conf` checkouts.
+
+Nothing is deleted from S3, so removing a bad run from the box doesn't unpublish it. Neither mode deletes while the pipeline is running on the box. Like the prune, it checks once and holds no lock, so don't start an ingest during a cleanup. Deletes run in the background on the box, log to `logs/cleanup-box-<time>.log`, and are recorded in `logs/data-history/` (`box.log` for things that aren't runs).
+
 ### prune-hub-data.sh - Delete a hub's old runs from the box
 
-Frees disk on the ingest EC2 the same way NARA's prune does (`launch_nara.py` step 1b). It refuses `nara`, which has its own.
+Frees disk on the ingest EC2. For `nara` it reads mapping, enrichment and jsonl from `nara/nara/`, and treats a failed merge as incomplete. A NARA launch uses its own prune instead (`launch_nara.py` step 1b).
 
 ```bash
 ./scripts/prune-hub-data.sh <hub> --dry-run   # show what would happen; change nothing

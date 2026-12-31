@@ -331,6 +331,7 @@ test_syntax() {
         "ingest.sh"
         "jsonl.sh"
         "mapping.sh"
+        "cleanup-box.sh"
         "prune-hub-data.sh"
         "remap.sh"
         "s3-sync.sh"
@@ -1617,6 +1618,9 @@ main() {
     fi
     if [[ -f "$TEST_DIR/test-prune-hub-data.sh" ]]; then
         run_test "prune-hub-data.sh and run-dir S3 helper tests" "'$TEST_DIR/test-prune-hub-data.sh'"
+    fi
+    if [[ -f "$TEST_DIR/test-cleanup-box.sh" ]]; then
+        run_test "cleanup-box.sh tests" "'$TEST_DIR/test-cleanup-box.sh'"
     fi
     if [[ -f "$TEST_DIR/test-id-seed-restore.sh" ]]; then
         run_test "id-seeded hub seed restore tests" "'$TEST_DIR/test-id-seed-restore.sh'"
