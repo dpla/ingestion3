@@ -1,0 +1,226 @@
+{
+ "context": "L",
+ "adaptor": "Local Search Engine",
+ "@id": "https://na04.alma.exlibrisgroup.com/primaws/rest/pub/pnxs/L/991014557969605566",
+ "pnx": {
+  "display": {
+   "source": [
+    "MDL-UoM"
+   ],
+   "type": [
+    "book"
+   ],
+   "title": [
+    "Letter from Mittie Horton Creekmore to Hubert Creekmore (10 July 1944)"
+   ],
+   "format": [
+    "archival material",
+    "letters (correspondence)"
+   ],
+   "identifier": [
+    "$$Cdcidentifier$$VMUM01790_b03_f04_003"
+   ],
+   "creator": [
+    "Creekmore, Mittie Horton",
+    "Creekmore, Hubert"
+   ],
+   "description": [
+    "10 July 1944"
+   ],
+   "mms": [
+    "991014557969605566"
+   ],
+   "relation": [
+    "$$Cconstituent$$Vhttps://egrove.olemiss.edu/creekmore/1385/thumbnail.jpg"
+   ],
+   "rights": [
+    "Materials in the Hubert Creekmore Collection are protected by copyright and/or related rights. Images in this collection are for personal use only. These items may not be reproduced, re-posted or saved except under fair use, as stipulated by U.S. Copyright Law : reproduction is not to be \"used for any purpose other than private study, scholarship, or research.\" Information about publication and permissions requests for the Hubert Creekmore Collection should be made as follows:  \nHubert Creekmore LLC.  \nMary Alice Welty White, managing member  \nP. O. Box. 12590, Jackson, MS 39236\n<a href=\"mailto:donnyandmaryalice@gmail.com\">Link to Email</a>"
+   ],
+   "version": [
+    "0"
+   ],
+   "lds02": [
+    "The University of Mississippi"
+   ],
+   "lds17": [
+    "Materials in the Hubert Creekmore Collection are protected by copyright and/or related rights. Images in this collection are for personal use only. These items may not be reproduced, re-posted or saved except under fair use, as stipulated by U.S. Copyright Law : reproduction is not to be \"used for any purpose other than private study, scholarship, or research.\" Information about publication and permissions requests for the Hubert Creekmore Collection should be made as follows:  \nHubert Creekmore LLC.  \nMary Alice Welty White, managing member  \nP. O. Box. 12590, Jackson, MS 39236\n<a href=\"mailto:donnyandmaryalice@gmail.com\">Link to Email</a>"
+   ]
+  },
+  "control": {
+   "sourcerecordid": [
+    "991014557969605566"
+   ],
+   "recordid": [
+    "alma991014557969605566"
+   ],
+   "sourceid": "alma",
+   "originalsourceid": [
+    "oai:egrove.olemiss.edu:creekmore-1385"
+   ],
+   "sourcesystem": [
+    "Other"
+   ],
+   "sourceformat": [
+    "DC"
+   ],
+   "score": [
+    "2.874222E-6"
+   ],
+   "isDedup": false
+  },
+  "addata": {
+   "au": [
+    "Creekmore, Mittie Horton",
+    "Creekmore, Hubert"
+   ],
+   "format": [
+    "book"
+   ],
+   "genre": [
+    "book"
+   ],
+   "ristype": [
+    "BOOK"
+   ],
+   "btitle": [
+    "Letter from Mittie Horton Creekmore to Hubert Creekmore (10 July 1944)"
+   ]
+  },
+  "sort": {
+   "title": [
+    "Letter from Mittie Horton Creekmore to Hubert Creekmore (10 July 1944)"
+   ],
+   "author": [
+    "Creekmore, Mittie Horton"
+   ]
+  },
+  "facets": {
+   "frbrtype": [
+    "6"
+   ]
+  }
+ },
+ "delivery": {
+  "bestlocation": null,
+  "holding": null,
+  "electronicServices": [
+   {
+    "adaptorid": "ALMA_01",
+    "ilsApiId": "oai:egrove.olemiss.edu:creekmore-1385",
+    "serviceUrl": "",
+    "licenceUrl": null,
+    "licenceExist": "false",
+    "packageName": "inkingParameter1",
+    "availiability": null,
+    "authNote": null,
+    "publicNote": null,
+    "serviceNotAvailable": null,
+    "serviceNotAvailableReason": null,
+    "relatedTitle": null,
+    "filteredByAfGroups": null,
+    "hasAccess": false,
+    "serviceType": "ELECTRONIC",
+    "pdfFilesUrl": null,
+    "serviceDescription": null,
+    "researchFileList": null,
+    "researchLinksList": null,
+    "publicAccessModel": null,
+    "representationEntityType": null,
+    "representationVolume": null,
+    "representationDate": null,
+    "representationYear": null,
+    "registrationRequired": false,
+    "deniedNote": null,
+    "numberOfFiles": 0,
+    "fileType": null,
+    "firstFileSize": null,
+    "representationViewerServiceCode": null,
+    "cdlDeniedNote": null,
+    "cdlItemAvailable": false,
+    "cdl": false,
+    "ndeCdlMode": null,
+    "ndeCdlAvailableStatus": null,
+    "ndeCdlMessage": null,
+    "ndeCdlRemainingTime": null,
+    "ndeCdlSessionActive": false,
+    "waitingListPosition": null,
+    "contextServiceId": null,
+    "fromNetwork": false,
+    "displayInEmbedViewer": true,
+    "collapse": false,
+    "displayExternalViewer": false,
+    "@id": null
+   }
+  ],
+  "additionalElectronicServices": null,
+  "filteredByGroupServices": null,
+  "quickAccessService": null,
+  "deliveryCategory": [
+   "Remote Search Resource"
+  ],
+  "serviceMode": [
+   "Viewit"
+  ],
+  "availability": [
+   "ext_not_restricted"
+  ],
+  "availabilityLinks": [
+   "directlink"
+  ],
+  "availabilityLinksUrl": [
+   ""
+  ],
+  "displayedAvailability": "Not available",
+  "displayLocation": null,
+  "additionalLocations": null,
+  "titleRequestableAtItemLevel": null,
+  "physicalItemTextCodes": null,
+  "feDisplayOtherLocations": null,
+  "almaInstitutionsList": null,
+  "recordInstitutionCode": null,
+  "recordOwner": "01USM_INST",
+  "hasFilteredServices": null,
+  "digitalAuxiliaryMode": false,
+  "digitalAuxiliaryThumbnail": false,
+  "hideResourceSharing": false,
+  "sharedDigitalCandidates": null,
+  "consolidatedCoverage": null,
+  "electronicContextObjectId": null,
+  "almaOpenurl": null,
+  "GetIt1": [
+   {
+    "category": "Remote Search Resource",
+    "links": [
+     {
+      "isLinktoOnline": true,
+      "getItTabText": "service_viewit",
+      "adaptorid": "ALMA_01",
+      "ilsApiId": "oai:egrove.olemiss.edu:creekmore-1385",
+      "link": "",
+      "inst4opac": "",
+      "displayText": null,
+      "@id": "_:0"
+     }
+    ]
+   }
+  ],
+  "physicalServiceId": null,
+  "link": [
+   {
+    "displayLabel": "inkingParameter1",
+    "linkURL": "",
+    "linkType": "addlink",
+    "publicNote": null,
+    "@id": "_:0"
+   }
+  ],
+  "hasD": null
+ },
+ "enrichment": {
+  "virtualBrowseObject": {
+   "isVirtualBrowseEnabled": false,
+   "callNumber": "",
+   "callNumberBrowseField": ""
+  }
+ }
+}
