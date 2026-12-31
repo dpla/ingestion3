@@ -137,6 +137,10 @@ python3 helper_scripts/cleanup_box.py --manual --hub ohio  # only ohio, e.g. to 
 
 Nothing is deleted from S3, so removing a bad run from the box doesn't unpublish it. Neither mode deletes while the pipeline is running on the box. Like the prune, it checks once and holds no lock, so don't start an ingest during a cleanup. Deletes run in the background on the box, log to `logs/cleanup-box-<time>.log`, and are recorded in `logs/data-history/` (`box.log` for things that aren't runs).
 
+Environment variables:
+- `PRUNE_ONLY`: the runs `prune-hub-data.sh` may delete, as full paths, one per line. `cleanup-box.sh auto --only` sets it, so only what you confirmed is deleted. Unset, the prune works normally; empty, it deletes nothing. Listed runs still go through every other check.
+- `CLEANUP_TMP`: used instead of `/tmp` when listing temp folders. Only for the tests.
+
 ### prune-hub-data.sh - Delete a hub's old runs from the box
 
 Frees disk on the ingest EC2. For `nara` it reads mapping, enrichment and jsonl from `nara/nara/`, and treats a failed merge as incomplete. A NARA launch uses its own prune instead (`launch_nara.py` step 1b).

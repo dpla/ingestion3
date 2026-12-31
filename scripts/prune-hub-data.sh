@@ -80,8 +80,11 @@ if [[ ! -d "$HUB_DIR" ]]; then
 fi
 
 # Don't touch a hub that has a pipeline step running (Spark entry points all
-# take --name=<hub>). $PPID is ingest.sh when it calls us with --prune.
-busy=$(pgrep -u "$(id -u)" -f -- "--name=${HUB}( |\$)|^([^ ]*/)?bash ([^ ]*/)?(ingest|harvest|remap|mapping|enrich|jsonl)\.sh ${HUB}( |\$)|^([^ ]*/)?bash ([^ ]*/)?${HUB}-ingest\.sh( |\$)" \
+# take --name=<hub>, except the NARA merge). $PPID is ingest.sh when it calls us
+# with --prune.
+merge=""
+[[ "$HUB" != nara ]] || merge="|java .*dpla\.ingestion3\.utils\.NaraMergeUtil"
+busy=$(pgrep -u "$(id -u)" -f -- "--name=${HUB}( |\$)|^([^ ]*/)?bash ([^ ]*/)?(ingest|harvest|remap|mapping|enrich|jsonl)\.sh ${HUB}( |\$)|^([^ ]*/)?bash ([^ ]*/)?${HUB}-ingest\.sh( |\$)${merge}" \
     | grep -v -x -e "$PPID" -e "$$" || true)
 if [[ -n "$busy" ]]; then
     echo "SKIP: a $HUB pipeline step is running (pid ${busy//$'\n'/, })"

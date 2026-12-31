@@ -118,13 +118,16 @@ ok=true; bad=""
 says() { local o; o=$(FAKE_PS="$cmd" run_box "${@:2}" || true); [[ "$o" == *"$1"* ]]; }
 for cmd in "bash ./nara-ingest.sh --month=202612" "bash nara-ingest.sh --month=202612" \
            "/usr/bin/bash /home/ec2-user/ingestion3/scripts/harvest/nara-ingest.sh --month=202612" \
-           "bash ./remap.sh nara" "java -cp x dpla.ingestion3.entries.ingest.IngestRemap --name=nara"; do
+           "bash ./remap.sh nara" "java -cp x dpla.ingestion3.entries.ingest.IngestRemap --name=nara" \
+           "java -Xmx12g -cp x dpla.ingestion3.utils.NaraMergeUtil /base.avro /delta.avro /deletes /out.avro local[1]"; do
   says "pipeline is running" delete "$D/nothing" || { ok=false; bad="$bad cleanup-box missed: $cmd"; }
   says "SKIP: a nara pipeline step" auto --dry-run || { ok=false; bad="$bad prune missed: $cmd"; }
 done
 for cmd in "vim scripts/ingest.sh" "bash scripts/status/ingest-status.sh" "bash scripts/cleanup-box.sh auto"; do
   if says "pipeline is running" delete "$D/nothing"; then ok=false; bad="$bad false match: $cmd"; fi
 done
+cmd="java -cp x dpla.ingestion3.utils.NaraMergeUtil a b c d"
+if says "SKIP: a ohio pipeline step" auto --dry-run; then ok=false; bad="$bad a NARA merge blocked ohio"; fi
 if $ok; then pass "running pipeline steps are recognised however they were started"; else out="$bad"; fail "busy patterns"; fi
 
 out=$(run_box auto --only "$OH/20260101_000000-ohio-OriginalRecord.avro
